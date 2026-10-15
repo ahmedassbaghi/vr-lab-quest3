@@ -1,19 +1,21 @@
 # VR LAB · Unity y Meta Quest 3
 
-Dos proyectos independientes para la práctica de interacción 3D. Abre cada carpeta como un proyecto distinto desde Unity Hub.
+Cuatro proyectos independientes para la práctica de interacción 3D. Abre cada carpeta como un proyecto distinto desde Unity Hub.
 
 | Proyecto | Contenido | Guía |
 | --- | --- | --- |
 | `SGI_Quest3` | PRISMA: jardín de recuerdos y demo inicial de dos botones | [Jardín de recuerdos](SGI_Quest3/JARDIN_DE_RECUERDOS.md) |
 | `Tirachinas_Quest3` | Campo de tiro con carga, tensión, proyectiles físicos, tres niveles y ajustes ocultables | [Controles y apertura](Tirachinas_Quest3/README.md) |
+| `Clasificacion_Quest3` | Sencillo: clasifica seis paquetes por su forma en dos bandejas | [Guía de clasificación](Clasificacion_Quest3/README.md) |
+| `Taller_Quest3` | Intermedio: instala componentes, regula presión y activa una estación | [Guía del taller](Taller_Quest3/README.md) |
 
 ## Abrir en otro ordenador
 
 1. Clona o descarga este repositorio.
 2. Instala **Unity 6000.5.0f1 (Unity 6.5)** desde Unity Hub.
-3. En Hub selecciona **Add → Add project from disk** y elige `SGI_Quest3` o `Tirachinas_Quest3`, no la carpeta raíz del repositorio.
+3. En Hub selecciona **Add → Add project from disk** y elige una de las cuatro carpetas de proyecto, no la raíz del repositorio.
 4. Espera a que Unity descargue las dependencias y regenere la caché.
-5. Abre la escena desde el menú **PRISMA** o **TIRACHINAS** y pulsa **Play → Game**.
+5. Abre la escena desde el menú **PRISMA**, **TIRACHINAS** o **PRÁCTICA**, según el proyecto, y pulsa **Play → Game**.
 
 Los proyectos mantienen **Meta XR 205.0.0**. Las versiones completas están en los manifiestos de `Packages` de cada proyecto. Para compilar para Quest instala Android Build Support con SDK/NDK y OpenJDK.
 

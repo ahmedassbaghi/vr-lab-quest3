@@ -8,4 +8,5 @@
 .vs/
 *.csproj
 *.sln
+*.slnx
 tmp/
