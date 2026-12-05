@@ -122,6 +122,24 @@ public static class EspectroBuild
         AssetDatabase.SaveAssets();
     }
 
+    // Comprueba que los shaders propios compilan (útil sin generar un APK). Sale con código 1 si alguno falla.
+    [MenuItem("Espectro de sala/Validar shaders")]
+    public static void ValidateShaders()
+    {
+        bool failed = false;
+        foreach (var name in new[] { "HoleMask", "CavityUnlit", "RoomDepthOccluder", "OpticaCircular" })
+        {
+            var shader = Resources.Load<Shader>(name);
+            if (!shader) { UnityEngine.Debug.LogError("ESPECTRO SHADER " + name + ": no encontrado"); failed = true; continue; }
+            bool error = ShaderUtil.ShaderHasError(shader);
+            foreach (var m in ShaderUtil.GetShaderMessages(shader))
+                UnityEngine.Debug.Log($"ESPECTRO SHADER {name}: {m.severity} línea {m.line}: {m.message}");
+            UnityEngine.Debug.Log($"ESPECTRO SHADER {name}: {(error ? "ERROR" : "OK")} soportado={shader.isSupported}");
+            failed |= error;
+        }
+        if (Application.isBatchMode) EditorApplication.Exit(failed ? 1 : 0);
+    }
+
     [MenuItem("Espectro de sala/Compilar Windows")]
     public static void Windows()
     {

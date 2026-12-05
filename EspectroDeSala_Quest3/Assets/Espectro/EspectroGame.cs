@@ -29,6 +29,11 @@ public sealed class EspectroGame : MonoBehaviour
         public bool decoy, active, scored, resolved, revealing, reacting, debrisSpawned;
         public bool practiceResetPending, armorOpened, windowOpen = true;
         public GameObject armorShell; public Transform[] rotors;
+        // Campo de tiro (Range Steel)
+        public bool isRange, clacked, vertical; public RangeKind kind; public int rangePhase;
+        public float telegraphAt, revealAt, windowEnd, cableLength, swingPhase;
+        public Transform hinge, panel, slider; public Vector3 hiddenPos, peekPos, swingAxis;
+        public LineRenderer cable; public GameObject telegraphRing, telegraphRim;
         public Vector3 home, revealFrom, normal = Vector3.up; public float visibleAt, hideAt, revealStarted, reactionStarted, practiceResetAt;
     }
     sealed class SpawnPoint { public Family family; public Vector3 position; public Quaternion rotation = Quaternion.identity; }
@@ -126,7 +131,7 @@ public sealed class EspectroGame : MonoBehaviour
             eye = cameraRig.centerEyeAnchor.GetComponent<Camera>();
             if (!eye) eye = cameraRig.centerEyeAnchor.gameObject.AddComponent<Camera>();
             // Meta's current passthrough layer is composited below the eye buffer by default.
-            var passthrough = rig.AddComponent<OVRPassthroughLayer>();
+            var passthrough = rig.AddComponent<OVRPassthroughLayer>(); passthroughLayer = passthrough;
             passthrough.passthroughLayerResumed.AddListener(_ => Log("passthrough", "resumed=true"));
             var sceneManager = FindAnyObjectByType<MRUK>(FindObjectsInactive.Include);
             if (sceneManager) sceneManager.gameObject.SetActive(true);
@@ -248,7 +253,7 @@ public sealed class EspectroGame : MonoBehaviour
         button.transform.SetParent(hudButtonRow.transform, false);
         button.transform.localPosition = new Vector3(x, 0, .01f);
         button.transform.localScale = new Vector3(.086f, .048f, .014f);
-        button.GetComponent<Renderer>().sharedMaterial = UnlitMat(new Color(.07f, .15f, .21f));
+        button.GetComponent<Renderer>().sharedMaterial = UnlitMat(action switch { "pause" => new Color(.45f, .28f, .05f), "weapon" => new Color(.05f, .3f, .4f), "grenade" => new Color(.1f, .35f, .18f), "rack" => new Color(.28f, .14f, .38f), _ => new Color(.08f, .18f, .4f) });
         hudActions[button.GetComponent<Collider>()] = action;
         var label = new GameObject("Etiqueta"); label.layer = MenuLayer;
         label.transform.SetParent(hudButtonRow.transform, false);
@@ -263,12 +268,12 @@ public sealed class EspectroGame : MonoBehaviour
         string weaponName = weaponMode == WeaponMode.Rifle ? "FUSIL" : "CUCHILLO";
         string text;
         if (!active)
-            text = $"ESPECTRO DE SALA  ·  {mode.ToString().ToUpperInvariant()}\n{Wrap(status, 58)}\n\nFUSIL: puño para empuñar · otra mano delante · flexiona el índice\nCUCHILLO: puño para sujetar · abre la mano al lanzar\nHUD: palma hacia ti + pinza · MENÚ: apunta y pellizca";
+            text = $"ESPECTRO DE SALA  ·  {mode.ToString().ToUpperInvariant()}\n{Wrap(status, 58)}\n\nFUSIL: puño para empuñar · otra mano delante · flexiona el índice\nCUCHILLO: puño para sujetar · abre la mano al lanzar\nSONAR: palmada en la pared · PINTAR: yema del índice en la pared";
         else
         {
             string clock = mode == Mode.Practice ? "PRÁCTICA" : $"{Mathf.CeilToInt(roundTime):00} s";
             string hint = rifleHeld ? "Aumento: estira y recoge el índice de la mano de apoyo" : "Pinza de apoyo en la muñeca: cambiar arma · palmas hacia ti: pausa";
-            text = $"{ModeLabel()}  ·  {clock}  ·  {weaponName}  ·  {lens}×\nACIERTOS {hits}   INTENTOS {attempts}   RACHA {bestStreak}   BLOQUEOS {blocked}\n{Wrap(status, 58)}\n{hint}";
+            text = $"{ModeLabel()}  ·  {clock}  ·  {weaponName}  ·  {lens}×\nPUNTOS {score}   COMBO ×{combo}   ACIERTOS {hits}/{attempts}   SIN BATIR {omitted}\n{Wrap(status, 58)}\n{hint}";
         }
         if (questHudText.text != text) questHudText.text = text;
         if (hudButtonRow && !hudButtonRow.activeSelf) hudButtonRow.SetActive(true);
@@ -328,6 +333,8 @@ public sealed class EspectroGame : MonoBehaviour
             menuOutOfViewTime = lost ? menuOutOfViewTime + dt : 0;
             if (menuOutOfViewTime > .8f) { PlaceMenuPanel(); menuOutOfViewTime = 0; }
         }
+        UpdateMenuHover();
+        UpdateCountdown(dt);
         FitTexts();
     }
 
@@ -570,10 +577,12 @@ public sealed class EspectroGame : MonoBehaviour
         if (mode == Mode.Round || mode == Mode.Precision || mode == Mode.TimeAttack || mode == Mode.Practice)
         {
             if (!sim && (!scanValid || roomRevision != frozenRevision)) { status="Sala no localizada: ronda detenida. Revalida el puesto."; ChangeMode(Mode.Paused); }
-            else if (mode != Mode.Practice) { roundTime -= dt; if (roundTime <= 0) { roundTime=0; FinishRound(); } }
+            else if (mode != Mode.Practice && Time.time >= stringStartAt) { roundTime -= dt; if (roundTime <= 0) { roundTime=0; FinishRound(); } }
         }
         if (shotCooldown > 0) shotCooldown -= dt;
         UpdateRackPlacement(dt);
+        UpdatePassthroughFx(dt);
+        UpdateDamageSave();
         UpdateGrenadeArc();
         UpdateQuestHud();
         while(pendingLogs.Count>0)Debug.Log("ESPECTRO "+pendingLogs.Dequeue());
@@ -688,6 +697,9 @@ public sealed class EspectroGame : MonoBehaviour
         if(weaponMode==WeaponMode.Knife) UpdateKnifeHand(dt, active); else knifeInHand=false;
         UpdateRifleHands(dt, active);
         UpdateZoomFlick();
+        UpdateRubbleGrab();
+        UpdateFingerPaint(dt);
+        UpdateSonar(dt);
 
         // Cambio de arma: pinza de la mano de apoyo tocando la muñeca dominante.
         if(supHand.tracked&&supHand.pinch&&!supPinchWas&&domHand.tracked&&!supHand.palmToHead&&Vector3.Distance(supHand.thumbTip,domHand.wrist.position)<.09f&&grabbedGrenade==null)
@@ -1018,8 +1030,10 @@ public sealed class EspectroGame : MonoBehaviour
 
     void BuildTargetPoints(MRUKRoom room)
     {
-        targetPoints.Clear();
-        bool floorFound = false; floorY = eye.transform.position.y - 1.6f;
+        targetPoints.Clear(); furnitureBoxes.Clear();
+        bool floorFound = false; floorY = eye.transform.position.y - 1.6f; ceilingY = 0;
+        foreach (var a in room.Anchors)
+            if (a && a.HasAnyLabel(MRUKAnchor.SceneLabels.CEILING)) ceilingY = Mathf.Max(ceilingY, a.transform.position.y);
         foreach (var a in room.Anchors)
             if (a && a.HasAnyLabel(MRUKAnchor.SceneLabels.FLOOR)) { float y = a.transform.position.y; floorY = floorFound ? Mathf.Min(floorY, y) : y; floorFound = true; }
         foreach (var a in room.Anchors)
@@ -1034,6 +1048,7 @@ public sealed class EspectroGame : MonoBehaviour
                     Vector3 corner = b.center + Vector3.Scale(b.extents, new Vector3((i & 1) == 0 ? -1 : 1, (i & 2) == 0 ? -1 : 1, (i & 4) == 0 ? -1 : 1));
                     Vector3 w = a.transform.TransformPoint(corner); min = Vector3.Min(min, w); max = Vector3.Max(max, w);
                 }
+                furnitureBoxes.Add(new Bounds((min + max) * .5f, max - min));
                 float height = max.y - floorY;
                 if (height < .3f || height > 1.4f || Mathf.Min(max.x - min.x, max.z - min.z) < .28f) continue;
                 Vector3 top = new((min.x + max.x) * .5f, max.y, (min.z + max.z) * .5f);
@@ -1066,7 +1081,8 @@ public sealed class EspectroGame : MonoBehaviour
                 }
             }
         }
-        Log("target_points", $"wall={targetPoints.Count(p => p.family == Family.Wall)} floor={targetPoints.Count(p => p.family == Family.Floor)} furniture={targetPoints.Count(p => p.family == Family.Furniture)} floorY={floorY:F2}");
+        if (ceilingY <= floorY + 1.5f) ceilingY = 0;
+        Log("target_points", $"boxes={furnitureBoxes.Count} ceiling={ceilingY:F2} wall={targetPoints.Count(p => p.family == Family.Wall)} floor={targetPoints.Count(p => p.family == Family.Floor)} furniture={targetPoints.Count(p => p.family == Family.Furniture)} floorY={floorY:F2}");
     }
 
     void AddTargetPoint(Family family, Vector3 root, Vector3 normal)
@@ -1414,7 +1430,7 @@ public sealed class EspectroGame : MonoBehaviour
             var mark = GameObject.CreatePrimitive(PrimitiveType.Quad); mark.name = "Quemadura · explosión"; Destroy(mark.GetComponent<Collider>());
             mark.transform.SetPositionAndRotation(hit.point + hit.normal * (.004f + .0015f * (scorchMarks.Count % 4)), rot); mark.transform.localScale = Vector3.one * size;
             var mr = mark.GetComponent<Renderer>(); mr.sharedMaterial = scorchMaterial; mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-            mark.transform.SetParent(hit.collider.transform, true); scorchMarks.Add(mark);
+            mark.transform.SetParent(hit.collider.transform, true); scorchMarks.Add(mark); RecordDamage("scorch", mark.transform, hit.collider, size);
             if (intensity > .35f && !options.reduceEffects)
             {
                 var em = GameObject.CreatePrimitive(PrimitiveType.Quad); em.name = "Brasas · se apagan"; Destroy(em.GetComponent<Collider>());
@@ -1444,9 +1460,10 @@ public sealed class EspectroGame : MonoBehaviour
         foreach (var d in targets.ToArray())
         {
             if (d == null || !d.root || !d.active || !d.windowOpen || d.resolved) continue;
-            Vector3 face = d.root.transform.position + Vector3.down * .08f, ray = face - center; float dist = ray.magnitude;
+            Vector3 face = d.isRange && d.collider ? d.collider.bounds.center : d.root.transform.position + Vector3.down * .08f, ray = face - center; float dist = ray.magnitude;
             if (dist > BlastRadius * .8f) continue;
             if (Physics.Raycast(center, ray / dist, dist - .05f, 1 << OccluderLayer, QueryTriggerInteraction.Ignore)) continue; // cubierta
+            if (d.isRange) { attempts++; RangeHit(d, face, ray / dist); continue; }
             attempts++; ReactToTarget(d); d.scored = true; d.resolved = true; spawnIndex++;
             if (d.decoy) { decoys++; misses++; streak = 0; } else { hits++; streak++; bestStreak = Mathf.Max(bestStreak, streak); Play(hitTone, options.effectsVolume); }
             Log("blast_hit", $"style={d.style} decoy={d.decoy} distance={dist:F2}");
@@ -1581,7 +1598,7 @@ public sealed class EspectroGame : MonoBehaviour
     void StartQuick()
     {
         if (!scanValid) { status = "Valida una sala antes de empezar."; return; }
-        attempts = hits = misses = blocked = decoys = omitted = streak = bestStreak = spawnIndex = 0; seed += 7919; precisionMode = false; lastTimeAttack = true; quickMode = true; optionsPage = false; frozenRevision = roomRevision; roundTime = 30;
+        attempts = hits = misses = blocked = decoys = omitted = streak = bestStreak = spawnIndex = 0; score = combo = 0; seed += 7919; precisionMode = false; lastTimeAttack = true; quickMode = true; optionsPage = false; frozenRevision = roomRevision; roundTime = 30;
         if (!BuildSequence(false, true)) return;
         weaponMode = WeaponMode.Rifle; if (knife && !knife.stuck) knife.gameObject.SetActive(false);
         ChangeMode(Mode.TimeAttack); status = "RÁPIDO · 30 s · dianas por parejas, dispara deprisa."; Log("quick_start", $"seed={seed} duration=30 revision={roomRevision}");
@@ -1694,7 +1711,7 @@ public sealed class EspectroGame : MonoBehaviour
             c.GetComponent<Renderer>().sharedMaterial = mat;
             var rb = c.AddComponent<Rigidbody>(); rb.mass = .05f; rb.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
             rb.linearVelocity = (normal * UnityEngine.Random.Range(1f, 2.6f) + UnityEngine.Random.insideUnitSphere * .9f); rb.angularVelocity = UnityEngine.Random.insideUnitSphere * 8f;
-            looseDebris.Add(c); Destroy(c, UnityEngine.Random.Range(7f, 10f));
+            looseDebris.Add(c);
         }
         while (looseDebris.Count > 70) { var o = looseDebris[0]; looseDebris.RemoveAt(0); if (o) Destroy(o); }
     }
@@ -1744,10 +1761,15 @@ public sealed class EspectroGame : MonoBehaviour
             placed.Add(hit.point); made++;
             float intensity = 1 - hit.distance / .8f, size = .35f + .45f * intensity;
             Vector3 up = Mathf.Abs(Vector3.Dot(hit.normal, Vector3.up)) > .94f ? Vector3.forward : Vector3.up;
+            if (Mathf.Abs(hit.normal.y) < .4f && intensity > .35f)
+            {
+                var hole = CreatePortalHole(hit.point, hit.normal, size * .9f, hit.collider.transform);
+                if (hole) { RecordDamage("hole", hole.transform, hit.collider, size * .9f); SpawnRubble(hit.point, hit.normal, options.reduceEffects ? 4 : 9, .05f + .04f * intensity); continue; }
+            }
             var q = GameObject.CreatePrimitive(PrimitiveType.Quad); q.name = "Boquete · explosión"; Destroy(q.GetComponent<Collider>());
             q.transform.SetPositionAndRotation(hit.point + hit.normal * .009f, Quaternion.LookRotation(-hit.normal, up) * Quaternion.Euler(0, 0, UnityEngine.Random.Range(0f, 360f)));
             q.transform.localScale = Vector3.one * size; q.GetComponent<Renderer>().sharedMaterial = craterMaterial; q.GetComponent<Renderer>().shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-            q.transform.SetParent(hit.collider.transform, true); scorchMarks.Add(q);
+            q.transform.SetParent(hit.collider.transform, true); scorchMarks.Add(q); RecordDamage("crater", q.transform, hit.collider, size);
             SpawnRubble(hit.point, hit.normal, options.reduceEffects ? 3 : 7, .05f + .04f * intensity);
         }
         Log("blast_crater", $"craters={made}");
@@ -1775,6 +1797,1130 @@ public sealed class EspectroGame : MonoBehaviour
             pts.Add(next); p = next;
         }
         grenadeArc.positionCount = pts.Count; grenadeArc.SetPositions(pts.ToArray());
+    }
+
+    // =====================================================================================
+    // CAMPO DE TIRO "RANGE STEEL" (Quest)
+    // =====================================================================================
+    // Diseño basado en: Phanto (oculus-samples), guías MR de Meta (anclado, apoyado, con sombra),
+    // First Encounters / RoboRaid (aviso espacial desde el punto de entrada) y reglas IPSC/Steel Challenge.
+    //  · Un único lenguaje visual: acero blanco mate + filo cian = disparar; borde rojo + manos = NO disparar;
+    //    ámbar = aviso de aparición. Todo objetivo tiene un soporte oscuro que toca la superficie real.
+    //  · Tipos ligados a la sala: PLACA (popper sobre mesa/suelo, cae con física al suelo real),
+    //    VOLTEO (panel IPSC que se abre con bisagra desde una trampilla en la pared),
+    //    ASOMADO (se esconde detrás de un mueble real y se asoma), PÉNDULO (cuelga del techo y oscila).
+    //  · Aviso 0,8 s antes: anillo ámbar en la superficie + sonido espacial desde ese punto + flecha si está fuera de vista.
+    //  · Puntuación IPSC: A=5, C=3, D=1; acero=5; NO-SHOOT −10; objetivo sin batir −10; combo por zonas A seguidas.
+    public enum RangeKind { Plate, Turner, Peeker, Dropper }
+    readonly List<Bounds> furnitureBoxes = new(); float ceilingY;
+    int score, combo; float stringStartAt, stringEndAt; bool stringBeeped; float parTime;
+    Material steelMat, mountMat, rimMat, noShootMat, telegraphMat, shadowMat; Material turnerFaceMat, noShootFaceMat; Texture2D shadowTex;
+    Transform offscreenArrow;
+    const float TelegraphLead = .8f;
+
+    sealed class RangeSpot { public RangeKind kind; public Vector3 root, normal, hidden, peek, activeCenter; public bool vertical; }
+
+    void EnsureRangeMaterials()
+    {
+        if (steelMat) return;
+        steelMat = Mat(new Color(.86f, .85f, .8f)); mountMat = Mat(new Color(.11f, .12f, .13f));
+        rimMat = Mat(new Color(.15f, .85f, 1f), true); noShootMat = Mat(new Color(.95f, .16f, .12f), true);
+        telegraphMat = FxMaterial(new Color(1f, .62f, .12f, .9f));
+        shadowTex = new Texture2D(64, 64, TextureFormat.RGBA32, false, true) { wrapMode = TextureWrapMode.Clamp };
+        for (int y = 0; y < 64; y++) for (int x = 0; x < 64; x++) { float r = new Vector2(x - 31.5f, y - 31.5f).magnitude / 32f; shadowTex.SetPixel(x, y, new Color(0, 0, 0, Mathf.Clamp01(1 - r) * .55f)); }
+        shadowTex.Apply();
+        shadowMat = CreateGraphicMaterial("Sombra de contacto", shadowTex);
+        turnerFaceMat = CreateGraphicMaterial("Panel IPSC", CreateIpscGraphic(false));
+        noShootFaceMat = CreateGraphicMaterial("Panel NO-SHOOT", CreateIpscGraphic(true));
+    }
+
+    // Panel IPSC: cuerpo octogonal con zonas A (centro), C y D; la variante NO-SHOOT lleva borde rojo y manos abiertas.
+    Texture2D CreateIpscGraphic(bool noShoot)
+    {
+        const int w = 256, h = 352; var tex = new Texture2D(w, h, TextureFormat.RGBA32, false, true) { filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp };
+        var px = new Color32[w * h]; Color32 board = new(226, 222, 210, 255), line = new(70, 72, 74, 255), red = new(225, 40, 30, 255), clear = new(0, 0, 0, 0);
+        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++)
+        {
+            float u = x / (float)(w - 1) - .5f, v = y / (float)(h - 1) - .5f; // −.5..+.5
+            bool head = Mathf.Abs(u) < .16f && v > .32f && v < .5f;
+            bool body = Mathf.Abs(u) < .5f && v > -.5f && v <= .32f && Mathf.Abs(u) - (v - .12f) * .9f < .5f && Mathf.Abs(u) + (v + .5f) * -.9f < .38f;
+            if (!head && !body) { px[y * w + x] = clear; continue; }
+            Color32 c = board;
+            float edge = head ? Mathf.Min(.16f - Mathf.Abs(u), Mathf.Min(v - .32f, .5f - v)) : Mathf.Min(.5f - Mathf.Abs(u), v + .5f);
+            if (noShoot && edge < .045f) c = red;
+            else if (edge < .012f) c = line;
+            bool zoneA = (Mathf.Abs(u) < .14f && v > -.05f && v < .25f) || (Mathf.Abs(u) < .08f && v > .36f && v < .45f);
+            bool zoneC = Mathf.Abs(u) < .3f && v > -.3f && v < .3f;
+            if (!noShoot && (Mathf.Abs(Mathf.Abs(u) - .14f) < .006f && v > -.05f && v < .25f || Mathf.Abs(v - .25f) < .006f && Mathf.Abs(u) < .14f || Mathf.Abs(v + .05f) < .006f && Mathf.Abs(u) < .14f)) c = line; // marco A
+            if (!noShoot && !zoneA && (Mathf.Abs(Mathf.Abs(u) - .3f) < .005f && v > -.3f && v < .3f || Mathf.Abs(Mathf.Abs(v) - .3f) < .005f && Mathf.Abs(u) < .3f)) c = line; // marco C
+            if (noShoot)
+            {
+                // Dos manos abiertas (palma + dedos) en rojo.
+                for (int s = -1; s <= 1; s += 2)
+                {
+                    float hx = u - s * .17f, hy = v - .02f;
+                    if (hx * hx / (.07f * .07f) + hy * hy / (.085f * .085f) < 1) c = red;
+                    for (int f = 0; f < 4; f++) { float fx = hx - (-.05f + f * .033f); if (Mathf.Abs(fx) < .011f && hy > .06f && hy < .17f - Mathf.Abs(f - 1.5f) * .02f) c = red; }
+                    float tx = hx + s * .085f; if (Mathf.Abs(tx + s * (hy) * .5f) < .012f && hy > -.03f && hy < .07f) c = red;
+                }
+            }
+            px[y * w + x] = c;
+        }
+        tex.SetPixels32(px); tex.Apply(false, true); return tex;
+    }
+
+    // Zona IPSC según el punto de impacto en el panel (coordenadas locales del panel, ancho .45, alto .62).
+    static int IpscZonePoints(Vector2 local)
+    {
+        float u = local.x / .45f, v = local.y / .62f;
+        if ((Mathf.Abs(u) < .14f && v > -.05f && v < .25f) || (Mathf.Abs(u) < .08f && v > .36f && v < .45f)) return 5;
+        if (Mathf.Abs(u) < .3f && v > -.3f && v < .3f) return 3;
+        return 1;
+    }
+
+    GameObject RPart(Transform parent, PrimitiveType t, Vector3 lp, Vector3 ls, Material m, string name, Vector3 euler = default, bool collider = false, int layer = 0)
+    {
+        var g = GameObject.CreatePrimitive(t); g.name = name; g.layer = layer; if (!collider) Destroy(g.GetComponent<Collider>());
+        g.transform.SetParent(parent, false); g.transform.localPosition = lp; g.transform.localRotation = Quaternion.Euler(euler); g.transform.localScale = ls;
+        var r = g.GetComponent<Renderer>(); r.sharedMaterial = m; r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off; return g;
+    }
+
+    // Panel IPSC con grosor y filo (cian o rojo); devuelve el collider del panel.
+    Collider BuildIpscPanel(Transform parent, bool noShoot)
+    {
+        var face = RPart(parent, PrimitiveType.Quad, new Vector3(0, 0, .004f), new Vector3(.45f, .62f, 1), noShoot ? noShootFaceMat : turnerFaceMat, "Cara del panel", new Vector3(0, 180, 0), false, TargetLayer);
+        RPart(parent, PrimitiveType.Cube, new Vector3(0, -.03f, -.004f), new Vector3(.43f, .5f, .008f), mountMat, "Trasera del panel", default, false, TargetLayer);
+        var rim = noShoot ? noShootMat : rimMat;
+        RPart(parent, PrimitiveType.Cube, new Vector3(0, -.315f, .006f), new Vector3(.46f, .012f, .006f), rim, "Filo inferior");
+        RPart(parent, PrimitiveType.Cube, new Vector3(-.232f, -.06f, .006f), new Vector3(.012f, .5f, .006f), rim, "Filo izquierdo");
+        RPart(parent, PrimitiveType.Cube, new Vector3(.232f, -.06f, .006f), new Vector3(.012f, .5f, .006f), rim, "Filo derecho");
+        var col = parent.gameObject.AddComponent<BoxCollider>(); col.size = new Vector3(.45f, .62f, .03f); col.center = Vector3.zero; parent.gameObject.layer = TargetLayer;
+        return col;
+    }
+
+    void ContactShadow(Transform parent, Vector3 localPos, Vector3 localNormal, float size)
+    {
+        var s = RPart(parent, PrimitiveType.Quad, localPos + localNormal * .003f, new Vector3(size, size, 1), shadowMat, "Sombra de contacto");
+        s.transform.localRotation = Quaternion.LookRotation(-localNormal, Mathf.Abs(localNormal.y) > .9f ? Vector3.forward : Vector3.up);
+    }
+
+    TargetData NewRangeData(RangeKind kind, Vector3 rootPos, Quaternion rot, bool noShoot)
+    {
+        var root = new GameObject((noShoot ? "NO-SHOOT · " : "Objetivo · ") + kind); root.transform.SetPositionAndRotation(rootPos, rot); roomObjects.Add(root);
+        var d = new TargetData { root = root, family = Family.Wall, decoy = noShoot, home = rootPos, revealFrom = rootPos, style = TargetStyle.PaperSilhouette, isRange = true, kind = kind };
+        var marker = root.AddComponent<TargetMarker>(); marker.data = d; targets.Add(d); return d;
+    }
+
+    TargetData CreateRangeTarget(RangeSpot spot, bool noShoot)
+    {
+        EnsureRangeMaterials();
+        TargetData d;
+        switch (spot.kind)
+        {
+            case RangeKind.Turner:
+            {
+                // Trampilla oscura enrasada en la pared + bisagra; el panel gira 90° hacia la sala.
+                d = NewRangeData(RangeKind.Turner, spot.root, Quaternion.LookRotation(spot.normal, Vector3.up), noShoot);
+                var t = d.root.transform;
+                RPart(t, PrimitiveType.Cube, new Vector3(0, 0, .004f), new Vector3(.54f, .72f, .008f), mountMat, "Trampilla");
+                d.telegraphRim = RPart(t, PrimitiveType.Cube, new Vector3(0, 0, .009f), new Vector3(.56f, .74f, .002f), telegraphMat, "Junta de aviso");
+                var hinge = new GameObject("Bisagra").transform; hinge.SetParent(t, false); hinge.localPosition = new Vector3(-.25f, 0, .03f);
+                RPart(hinge, PrimitiveType.Cylinder, Vector3.zero, new Vector3(.025f, .33f, .025f), mountMat, "Eje");
+                var panel = new GameObject("Panel").transform; panel.SetParent(hinge, false); panel.localPosition = new Vector3(.24f, 0, .01f);
+                d.collider = BuildIpscPanel(panel, noShoot); d.hinge = hinge; d.panel = panel;
+                hinge.localRotation = Quaternion.Euler(0, -90, 0); // cerrado: de canto contra la pared
+                break;
+            }
+            case RangeKind.Peeker:
+            {
+                // Detrás de un mueble real: carril oscuro en el suelo y panel sobre patines que se asoma.
+                Vector3 fwd = Vector3.ProjectOnPlane(eye.transform.position - spot.hidden, Vector3.up).normalized;
+                d = NewRangeData(RangeKind.Peeker, spot.hidden, Quaternion.LookRotation(fwd, Vector3.up), noShoot);
+                var t = d.root.transform; d.hiddenPos = spot.hidden; d.peekPos = spot.peek; d.vertical = spot.vertical;
+                var slider = new GameObject("Carro").transform; slider.SetParent(t, false);
+                float panelY = spot.vertical ? .31f : 1.06f; // lateral: centro a 1,06 m; vertical: el carro sube desde detrás del mueble
+                var panel = new GameObject("Panel").transform; panel.SetParent(slider, false); panel.localPosition = new Vector3(0, panelY, 0);
+                d.collider = BuildIpscPanel(panel, noShoot); d.panel = panel; d.slider = slider;
+                if (!spot.vertical)
+                {
+                    RPart(slider, PrimitiveType.Cube, new Vector3(0, (panelY - .31f) * .5f, 0), new Vector3(.03f, panelY - .31f, .03f), mountMat, "Mástil");
+                    RPart(slider, PrimitiveType.Cube, new Vector3(0, .012f, 0), new Vector3(.26f, .024f, .18f), mountMat, "Patín");
+                    ContactShadow(slider, Vector3.zero, Vector3.up, .42f);
+                }
+                // Carril visible en el suelo entre la posición oculta y la de asomarse (anclaje a la sala).
+                Vector3 localPeek = t.InverseTransformPoint(spot.peek);
+                if (!spot.vertical)
+                {
+                    Vector3 flat = new(localPeek.x, 0, localPeek.z);
+                    if (flat.sqrMagnitude > 1e-4f)
+                    {
+                        var rail = RPart(t, PrimitiveType.Cube, flat * .5f + Vector3.up * .006f, new Vector3(.06f, .012f, flat.magnitude + .25f), mountMat, "Carril");
+                        rail.transform.localRotation = Quaternion.LookRotation(flat.normalized, Vector3.up);
+                    }
+                }
+                d.telegraphRing = TelegraphRing(spot.vertical ? spot.peek + Vector3.up * .05f : spot.peek + Vector3.up * .012f, Vector3.up, .28f);
+                break;
+            }
+            case RangeKind.Dropper:
+            {
+                // Trampilla en el techo, cable y placa de acero que baja y oscila como un péndulo.
+                Vector3 fwd = Vector3.ProjectOnPlane(eye.transform.position - spot.root, Vector3.up).normalized;
+                d = NewRangeData(RangeKind.Dropper, spot.root, Quaternion.LookRotation(fwd, Vector3.up), noShoot);
+                var t = d.root.transform;
+                RPart(t, PrimitiveType.Cylinder, new Vector3(0, -.006f, 0), new Vector3(.22f, .006f, .22f), mountMat, "Trampilla de techo");
+                var plate = new GameObject("Placa colgante").transform; plate.SetParent(t, false); plate.localPosition = Vector3.zero;
+                RPart(plate, PrimitiveType.Cylinder, Vector3.zero, new Vector3(.3f, .012f, .3f), noShoot ? noShootMat : steelMat, "Placa", new Vector3(90, 0, 0), false, TargetLayer);
+                RPart(plate, PrimitiveType.Cylinder, new Vector3(0, 0, .008f), new Vector3(.32f, .004f, .32f), noShoot ? noShootMat : rimMat, "Filo", new Vector3(90, 0, 0));
+                var sc = plate.gameObject.AddComponent<SphereCollider>(); sc.radius = .16f; plate.gameObject.layer = TargetLayer; d.collider = sc; d.panel = plate;
+                d.cable = new GameObject("Cable").AddComponent<LineRenderer>(); d.cable.transform.SetParent(t, false); d.cable.useWorldSpace = true; d.cable.positionCount = 2; d.cable.widthMultiplier = .006f; d.cable.sharedMaterial = mountMat;
+                d.cableLength = spot.activeCenter.y < spot.root.y ? spot.root.y - spot.activeCenter.y : 1f;
+                d.swingAxis = Vector3.Cross(Vector3.up, fwd).normalized; d.swingPhase = UnityEngine.Random.value * 6.28f;
+                d.telegraphRing = TelegraphRing(spot.root - Vector3.up * .01f, Vector3.down, .2f);
+                break;
+            }
+            default:
+            {
+                // Popper de acero sobre mesa o suelo: base lastrada + cuello + placa; cae con física al suelo real.
+                Vector3 fwd = Vector3.ProjectOnPlane(eye.transform.position - spot.root, Vector3.up).normalized;
+                d = NewRangeData(RangeKind.Plate, spot.root, Quaternion.LookRotation(fwd, Vector3.up), noShoot);
+                var t = d.root.transform;
+                RPart(t, PrimitiveType.Cube, new Vector3(0, .01f, -.02f), new Vector3(.22f, .02f, .14f), mountMat, "Base lastrada");
+                ContactShadow(t, Vector3.zero, Vector3.up, .4f);
+                var hinge = new GameObject("Bisagra del popper").transform; hinge.SetParent(t, false); hinge.localPosition = new Vector3(0, .025f, 0);
+                var plate = new GameObject("Popper").transform; plate.SetParent(hinge, false);
+                RPart(plate, PrimitiveType.Cube, new Vector3(0, .12f, 0), new Vector3(.05f, .2f, .012f), noShoot ? noShootMat : steelMat, "Cuello", default, false, TargetLayer);
+                RPart(plate, PrimitiveType.Cylinder, new Vector3(0, .34f, 0), new Vector3(.26f, .012f, .26f), noShoot ? noShootMat : steelMat, "Cabeza", new Vector3(90, 0, 0), false, TargetLayer);
+                RPart(plate, PrimitiveType.Cylinder, new Vector3(0, .34f, .007f), new Vector3(.275f, .004f, .275f), noShoot ? noShootMat : rimMat, "Filo", new Vector3(90, 0, 0));
+                var col = plate.gameObject.AddComponent<BoxCollider>(); col.center = new Vector3(0, .25f, 0); col.size = new Vector3(.27f, .5f, .04f); plate.gameObject.layer = TargetLayer;
+                d.collider = col; d.hinge = hinge; d.panel = plate; hinge.localRotation = Quaternion.Euler(-88, 0, 0); // tumbado hacia atrás hasta que se arma
+                d.telegraphRing = TelegraphRing(spot.root + Vector3.up * .012f, Vector3.up, .2f);
+                break;
+            }
+        }
+        d.collider.enabled = false; d.active = false; d.root.SetActive(false);
+        if (d.telegraphRing) d.telegraphRing.SetActive(false);
+        if (d.telegraphRim) d.telegraphRim.SetActive(false);
+        return d;
+    }
+
+    GameObject TelegraphRing(Vector3 pos, Vector3 normal, float radius)
+    {
+        var go = new GameObject("Aviso de aparición"); go.transform.position = pos; go.transform.rotation = Quaternion.LookRotation(normal, Mathf.Abs(normal.y) > .9f ? Vector3.forward : Vector3.up);
+        var lr = go.AddComponent<LineRenderer>(); lr.useWorldSpace = false; lr.loop = true; lr.positionCount = 40; lr.widthMultiplier = .014f; lr.sharedMaterial = telegraphMat;
+        for (int i = 0; i < 40; i++) { float a = i / 40f * Mathf.PI * 2; lr.SetPosition(i, new Vector3(Mathf.Cos(a) * radius, Mathf.Sin(a) * radius, 0)); }
+        roomObjects.Add(go); return go;
+    }
+
+    // ---------- Puntos de aparición válidos para cada tipo ----------
+    bool RangeVisible(Vector3 center)
+    {
+        Vector3 e = eye.transform.position, ray = center - e; float dist = ray.magnitude;
+        if (dist < 1.5f || dist > 6.5f) return false;
+        Vector3 right = Vector3.Cross(Vector3.up, ray / dist).normalized; int clear = 0;
+        foreach (var o in new[] { Vector3.zero, right * .14f, -right * .14f, Vector3.up * .18f, Vector3.down * .18f })
+        { Vector3 q = center + o, r = q - e; if (!Physics.Raycast(e, r.normalized, r.magnitude - .05f, 1 << OccluderLayer, QueryTriggerInteraction.Ignore)) clear++; }
+        return clear >= 4;
+    }
+
+    bool LineBlocked(Vector3 a, Vector3 b) { Vector3 r = b - a; return Physics.Raycast(a, r.normalized, r.magnitude - .04f, 1 << OccluderLayer, QueryTriggerInteraction.Ignore); }
+
+    List<RangeSpot> BuildRangeSpots()
+    {
+        var spots = new List<RangeSpot>(); Vector3 e = eye.transform.position;
+        foreach (var tp in targetPoints)
+        {
+            if (tp.family == Family.Wall)
+            {
+                Vector3 onWall = tp.root - tp.normal * .07f; onWall.y = Mathf.Clamp(onWall.y, floorY + 1.05f, floorY + 1.55f);
+                Vector3 center = onWall + tp.normal * .05f; // panel abierto, casi enrasado con la pared
+                if (RangeVisible(center)) spots.Add(new RangeSpot { kind = RangeKind.Turner, root = onWall, normal = tp.normal, activeCenter = center });
+            }
+            else if (tp.family == Family.Furniture || tp.family == Family.Floor)
+            {
+                Vector3 surface = tp.root + Vector3.down * TargetStandHeight, center = surface + Vector3.up * .34f;
+                if (RangeVisible(center)) spots.Add(new RangeSpot { kind = RangeKind.Plate, root = surface, normal = Vector3.up, activeCenter = center });
+            }
+        }
+        // Asomados: detrás de cada mueble, en el lado opuesto al jugador; oculto desde la cabeza, visible al asomarse.
+        foreach (var b in furnitureBoxes)
+        {
+            float height = b.max.y - floorY; if (height < .45f || height > 2.1f) continue;
+            Vector3 c = new(b.center.x, floorY, b.center.z), away = Vector3.ProjectOnPlane(c - e, Vector3.up); if (away.sqrMagnitude < .01f) continue; away.Normalize();
+            Vector3 side = Vector3.Cross(Vector3.up, away);
+            float depth = Mathf.Abs(Vector3.Dot(b.extents, new Vector3(Mathf.Abs(away.x), 0, Mathf.Abs(away.z)))), width = Mathf.Abs(Vector3.Dot(b.extents, new Vector3(Mathf.Abs(side.x), 0, Mathf.Abs(side.z))));
+            Vector3 behind = c + away * (depth + .28f);
+            if (height >= 1.3f)
+            {
+                foreach (int s in new[] { 1, -1 })
+                {
+                    Vector3 hidden = behind + side * s * Mathf.Max(0, width - .3f), peek = behind + side * s * (width + .38f);
+                    Vector3 hiddenCenter = hidden + Vector3.up * 1.06f, peekCenter = peek + Vector3.up * 1.06f;
+                    if (!LineBlocked(e, hiddenCenter) || !RangeVisible(peekCenter)) continue;
+                    if (Physics.CheckSphere(peek + Vector3.up * .8f, .2f, 1 << OccluderLayer, QueryTriggerInteraction.Ignore)) continue;
+                    spots.Add(new RangeSpot { kind = RangeKind.Peeker, hidden = hidden, peek = peek, activeCenter = peekCenter, vertical = false }); break;
+                }
+            }
+            else
+            {
+                // Mueble bajo: el panel sube por detrás y asoma por encima del borde superior.
+                Vector3 hidden = new(behind.x, b.max.y - .72f, behind.z), peek = new(behind.x, b.max.y - .1f, behind.z);
+                Vector3 hiddenCenter = hidden + Vector3.up * .31f, peekCenter = peek + Vector3.up * .31f;
+                if (!LineBlocked(e, hiddenCenter) || !RangeVisible(peekCenter)) continue;
+                spots.Add(new RangeSpot { kind = RangeKind.Peeker, hidden = hidden, peek = peek, activeCenter = peekCenter, vertical = true });
+            }
+        }
+        // Péndulos: colgando del techo sobre zonas abiertas del suelo.
+        if (ceilingY > floorY + 1.8f)
+            foreach (var tp in targetPoints.Where(p => p.family == Family.Floor))
+            {
+                Vector3 top = new(tp.root.x, ceilingY, tp.root.z); float bottom = Mathf.Max(floorY + 1.15f, ceilingY - 1.15f);
+                Vector3 center = new(top.x, bottom, top.z);
+                if (Physics.CheckSphere(center, .25f, 1 << OccluderLayer, QueryTriggerInteraction.Ignore) || !RangeVisible(center)) continue;
+                spots.Add(new RangeSpot { kind = RangeKind.Dropper, root = top, normal = Vector3.down, activeCenter = center });
+            }
+        return spots;
+    }
+
+    // ---------- Construcción de una cadena (string) ----------
+    bool BuildRangeString(bool precision, bool timeAttack)
+    {
+        ClearTargets(); EnsureRangeMaterials(); var rng = new System.Random(seed);
+        var spots = BuildRangeSpots();
+        if (spots.Count == 0) { status = "No hay sitio visible para objetivos: mira hacia una zona abierta de la sala y vuelve a intentarlo."; ChangeMode(Mode.Menu); return false; }
+        int count = quickMode ? 6 : timeAttack ? 6 : precision ? 6 : 8;
+        // Mezcla deseada por tipo; se rellena con lo que la sala permita.
+        var wanted = new List<RangeKind> { RangeKind.Turner, RangeKind.Plate, RangeKind.Peeker, RangeKind.Turner, RangeKind.Dropper, RangeKind.Plate, RangeKind.Peeker, RangeKind.Turner };
+        Vector3 e = eye.transform.position, facing = FlatForward(); var chosen = new List<RangeSpot>();
+        Vector3 lastDir = facing;
+        for (int i = 0; i < count; i++)
+        {
+            RangeKind want = wanted[i % wanted.Count];
+            RangeSpot best = null; float bestScore = float.MaxValue;
+            foreach (var s in spots)
+            {
+                if (chosen.Contains(s) || chosen.Any(c => Vector3.Distance(c.activeCenter, s.activeCenter) < .8f)) continue;
+                Vector3 dir = Vector3.ProjectOnPlane(s.activeCenter - e, Vector3.up).normalized;
+                float off = Vector3.Angle(facing, dir); if (off > 100f) continue;           // nada a la espalda
+                float trans = Vector3.Angle(lastDir, dir);                                     // transición fluida 30–70°
+                float sc = (s.kind == want ? 0 : 3f) + (off > 60f ? 2f : 0) + Mathf.Abs(Mathf.Clamp(trans, 30, 70) - trans) * .02f + (float)rng.NextDouble() * 1.2f;
+                if (sc < bestScore) { bestScore = sc; best = s; }
+            }
+            if (best == null) break;
+            chosen.Add(best); lastDir = Vector3.ProjectOnPlane(best.activeCenter - e, Vector3.up).normalized;
+        }
+        if (chosen.Count == 0) { status = "No hay sitio visible para objetivos."; ChangeMode(Mode.Menu); return false; }
+        // Un NO-SHOOT por cadena (no en el modo rápido) sobre un panel de volteo o asomado.
+        int noShootIndex = quickMode ? -1 : chosen.FindIndex(s => s.kind == RangeKind.Turner || s.kind == RangeKind.Peeker);
+        if (noShootIndex == 0 && chosen.Count > 2) noShootIndex = chosen.FindIndex(1, s => s.kind == RangeKind.Turner || s.kind == RangeKind.Peeker);
+        float countdown = mode == Mode.TimeAttack && attempts + omitted > 0 ? 2f : 3f;
+        stringStartAt = Time.time + countdown; stringBeeped = false; stringEndAt = 0;
+        float t0 = stringStartAt + .9f; // el primer aviso llega después del «¡YA!»
+        for (int i = 0; i < chosen.Count; i++)
+        {
+            var d = CreateRangeTarget(chosen[i], i == noShootIndex);
+            float spacing = quickMode ? .9f : timeAttack ? 1.1f : precision ? 1.6f : 1.35f;
+            float reveal = quickMode ? t0 + (i / 2) * 1.5f : t0 + i * spacing;
+            d.revealAt = reveal; d.telegraphAt = reveal - TelegraphLead;
+            float window = d.kind switch { RangeKind.Turner => quickMode ? 1.6f : 2.4f, RangeKind.Peeker => quickMode ? 3.2f : 5.4f, RangeKind.Dropper => 4.5f, _ => quickMode ? 2.4f : 4.5f };
+            d.windowEnd = reveal + window; d.home = chosen[i].activeCenter; d.normal = chosen[i].normal;
+        }
+        parTime = chosen.Count * .9f + 1.5f;
+        status = "Cuenta atrás · prepara el arma."; Log("range_string", $"count={chosen.Count} kinds={string.Join(",", chosen.Select(c => c.kind))} noShoot={noShootIndex} par={parTime:F1}");
+        return true;
+    }
+
+    // ---------- Ciclo de vida: aviso → aparición → ventana → ocultación ----------
+    void UpdateRangeTargets(float dt)
+    {
+        if (stringStartAt > 0 && !stringBeeped && Time.time >= stringStartAt) { stringBeeped = true; Play(cueTone, options.effectsVolume); Play(armTone, options.effectsVolume * .6f); status = "¡YA!"; }
+        RangeTargetForArrow = null; float arrowUrgency = float.MaxValue;
+        foreach (var d in targets)
+        {
+            if (!d.isRange || !d.root) continue;
+            float now = Time.time;
+            if (d.rangePhase == 0 && now >= d.telegraphAt)
+            {
+                d.rangePhase = 1; Vector3 cuePos = d.home;
+                if (d.telegraphRing) d.telegraphRing.SetActive(true);
+                if (d.telegraphRim) { d.root.SetActive(true); foreach (Transform c in d.root.transform) c.gameObject.SetActive(c.name == "Trampilla" || c.name == "Junta de aviso"); }
+                AudioSource.PlayClipAtPoint(cueTone, cuePos, options.spatialVolume);
+            }
+            if (d.rangePhase == 1)
+            {
+                float pulse = .5f + .5f * Mathf.Sin(now * 22f);
+                if (d.telegraphRing) d.telegraphRing.GetComponent<LineRenderer>().widthMultiplier = .01f + .012f * pulse;
+                if (!d.clacked && now >= d.revealAt - .3f) { d.clacked = true; AudioSource.PlayClipAtPoint(blockedTone, d.home, options.spatialVolume * .7f); }
+                if (now >= d.revealAt)
+                {
+                    d.rangePhase = 2; d.root.SetActive(true); foreach (Transform c in d.root.transform) c.gameObject.SetActive(true);
+                    if (d.telegraphRing) d.telegraphRing.SetActive(false); if (d.telegraphRim) d.telegraphRim.SetActive(false);
+                    Log("range_reveal", $"kind={d.kind} noShoot={d.decoy}");
+                }
+            }
+            if (d.rangePhase == 1 || (d.rangePhase == 2 && !d.resolved))
+            {
+                float urgency = d.rangePhase == 1 ? d.revealAt - now : now - d.revealAt + 10f;
+                if (!d.decoy && urgency < arrowUrgency) { arrowUrgency = urgency; RangeTargetForArrow = d; }
+            }
+            if (d.rangePhase != 2) continue;
+            if (d.reacting) { AnimateRangeReaction(d, now); continue; }
+            if (d.resolved) continue;
+            AnimateRange(d, now);
+            if (now >= d.windowEnd + .35f)
+            {
+                d.resolved = true; d.active = false; if (d.collider) d.collider.enabled = false; d.root.SetActive(false); d.rangePhase = 3;
+                if (!d.decoy && mode != Mode.Practice) { score -= 10; omitted++; combo = 0; streak = 0; status = "Objetivo sin batir · −10"; Log("range_missed", $"kind={d.kind}"); }
+            }
+        }
+        if (stringStartAt > 0 && stringEndAt == 0 && targets.Count > 0 && targets.Where(x => x.isRange && !x.decoy).All(x => x.resolved))
+        {
+            stringEndAt = Time.time; float tm = stringEndAt - stringStartAt;
+            foreach (var ns in targets.Where(x => x.isRange && x.decoy && !x.resolved)) { ns.resolved = true; if (ns.root) ns.root.SetActive(false); }
+            Log("range_string_end", $"time={tm:F2} par={parTime:F1} score={score}");
+            status = $"Cadena: {tm:F1} s (par {parTime:F1}) · {score} puntos" + (tm <= parTime ? " · ¡BAJO PAR!" : "");
+        }
+        UpdateOffscreenArrow();
+    }
+    TargetData RangeTargetForArrow;
+
+    // Animación de cada tipo durante su ventana.
+    void AnimateRange(TargetData d, float now)
+    {
+        float a = now - d.revealAt, closeIn = d.windowEnd - now;
+        switch (d.kind)
+        {
+            case RangeKind.Turner:
+            {
+                float open = Mathf.Clamp01(a / .22f);
+                if (closeIn < .25f) open = Mathf.Min(open, Mathf.Clamp01(closeIn / .25f));
+                float ease = open * open * (3 - 2 * open);
+                d.hinge.localRotation = Quaternion.Euler(0, Mathf.Lerp(-90, 0, ease), 0);
+                SetRangeActive(d, ease > .75f && !d.resolved);
+                break;
+            }
+            case RangeKind.Peeker:
+            {
+                const float period = 2.1f; float c = Mathf.Repeat(a, period); float hold = .95f;
+                float outF = c < .2f ? c / .2f : c < .2f + hold ? 1 : c < .4f + hold ? 1 - (c - .2f - hold) / .2f : 0;
+                if (closeIn < 0) outF = 0;
+                float ease = outF * outF * (3 - 2 * outF);
+                d.slider.position = Vector3.Lerp(d.hiddenPos, d.peekPos, ease);
+                SetRangeActive(d, ease > .6f && !d.resolved);
+                break;
+            }
+            case RangeKind.Dropper:
+            {
+                float drop = Mathf.Clamp01(a / .4f); if (closeIn < .4f) drop = Mathf.Clamp01(closeIn / .4f);
+                float ease = 1 - (1 - drop) * (1 - drop), len = d.cableLength * ease;
+                float swing = 22f * Mathf.Sin(d.swingPhase + a * 2 * Mathf.PI / 1.9f) * Mathf.Clamp01(a / .6f);
+                Vector3 hang = Quaternion.AngleAxis(swing, d.swingAxis) * Vector3.down * len;
+                d.panel.position = d.root.transform.position + hang;
+                d.panel.rotation = Quaternion.LookRotation(Vector3.ProjectOnPlane(eye.transform.position - d.panel.position, Vector3.up).normalized, -hang.normalized);
+                d.cable.SetPosition(0, d.root.transform.position); d.cable.SetPosition(1, d.panel.position + d.panel.up * .15f);
+                SetRangeActive(d, drop > .9f && !d.resolved);
+                break;
+            }
+            default:
+            {
+                float rise = Mathf.Clamp01(a / .28f); if (closeIn < .3f) rise = Mathf.Clamp01(closeIn / .3f);
+                float ease = rise * rise * (3 - 2 * rise);
+                d.hinge.localRotation = Quaternion.Euler(Mathf.Lerp(-88, 0, ease), 0, 0);
+                SetRangeActive(d, ease > .8f && !d.resolved);
+                break;
+            }
+        }
+    }
+
+    void SetRangeActive(TargetData d, bool on) { d.active = on; d.windowOpen = on; if (d.collider) d.collider.enabled = on; }
+
+    // Impacto en un objetivo del campo: puntuación IPSC y reacción física.
+    bool RangeHit(TargetData d, Vector3 point, Vector3 dir)
+    {
+        if (!d.active || d.resolved) return false;
+        d.active = false; d.windowOpen = false; d.resolved = true; d.scored = true; d.reacting = true; d.reactionStarted = Time.time; spawnIndex++;
+        if (d.collider) d.collider.enabled = false;
+        if (d.decoy)
+        {
+            score -= 10; combo = 0; streak = 0; misses++; decoys++; Play(blockedTone, options.effectsVolume);
+            status = "¡NO-SHOOT! · −10"; Log("range_noshoot", $"kind={d.kind}"); return true;
+        }
+        int pts = d.kind == RangeKind.Turner || d.kind == RangeKind.Peeker ? IpscZonePoints(d.panel.InverseTransformPoint(point)) : 5;
+        combo = pts == 5 ? combo + 1 : 0; int bonus = combo >= 3 ? 2 : 0;
+        score += pts + bonus; hits++; streak++; bestStreak = Mathf.Max(bestStreak, streak);
+        Play(hitTone, options.effectsVolume);
+        string zone = pts == 5 ? (d.kind == RangeKind.Turner || d.kind == RangeKind.Peeker ? "A" : "ACERO") : pts == 3 ? "C" : "D";
+        status = $"{zone} · +{pts}" + (bonus > 0 ? $" · COMBO ×{combo} +{bonus}" : "");
+        Log("range_hit", $"kind={d.kind} zone={zone} points={pts} combo={combo} score={score}");
+        // Reacción física: la placa / el péndulo salen despedidos y caen sobre la sala real.
+        if (d.kind == RangeKind.Plate || d.kind == RangeKind.Dropper)
+        {
+            Vector3 swingVel = Vector3.zero;
+            if (d.kind == RangeKind.Dropper && d.cable) { d.cable.enabled = false; swingVel = d.swingAxis * 0f; }
+            var body = d.panel; body.SetParent(null, true); roomObjects.Add(body.gameObject);
+            foreach (var c in body.GetComponentsInChildren<Collider>()) Destroy(c);
+            body.gameObject.layer = 0; foreach (Transform c in body) c.gameObject.layer = 0;
+            var bc = body.gameObject.AddComponent<BoxCollider>(); bc.size = d.kind == RangeKind.Dropper ? new Vector3(.3f, .3f, .03f) : new Vector3(.27f, .5f, .04f); bc.center = d.kind == RangeKind.Dropper ? Vector3.zero : new Vector3(0, .25f, 0);
+            bc.material = grenadePhysicsMaterial;
+            var rb = body.gameObject.AddComponent<Rigidbody>(); rb.mass = .8f; rb.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic; rb.interpolation = RigidbodyInterpolation.Interpolate;
+            rb.AddForceAtPosition(dir.normalized * 3.2f + Vector3.up * .6f + swingVel, point, ForceMode.VelocityChange);
+            Destroy(body.gameObject, 9f);
+            SpawnFx(point, new Color(1f, .85f, .5f, .9f), .12f, .03f, .18f, Vector3.zero);
+        }
+        return true;
+    }
+
+    void AnimateRangeReaction(TargetData d, float now)
+    {
+        float t = now - d.reactionStarted;
+        if (d.kind == RangeKind.Turner)
+        {
+            // Golpe: el panel bate hacia la pared con rebote y se cierra.
+            float k = Mathf.Clamp01(t / .5f); float yaw = Mathf.Lerp(0, -90, k) + Mathf.Sin(t * 30f) * 12f * (1 - k);
+            if (d.hinge) d.hinge.localRotation = Quaternion.Euler(0, yaw, 0);
+            if (t > .6f) { d.reacting = false; d.root.SetActive(false); d.rangePhase = 3; }
+        }
+        else if (d.kind == RangeKind.Peeker)
+        {
+            float k = Mathf.Clamp01(t / .3f); if (d.panel) d.panel.localRotation = Quaternion.Euler(-80f * k, 0, 0);
+            if (t > .35f && d.slider) d.slider.position = Vector3.Lerp(d.slider.position, d.hiddenPos, Mathf.Clamp01((t - .35f) / .3f));
+            if (t > .9f) { d.reacting = false; d.root.SetActive(false); d.rangePhase = 3; }
+        }
+        else { d.reacting = false; if (d.root) { foreach (Transform c in d.root.transform) if (c.name.StartsWith("Bisagra") || c.name == "Cable") c.gameObject.SetActive(false); } d.rangePhase = 3; }
+    }
+
+    // Flecha ámbar en el borde de la vista hacia el objetivo más urgente si está a más de 50°.
+    void UpdateOffscreenArrow()
+    {
+        if (!offscreenArrow)
+        {
+            var go = new GameObject("Indicador fuera de vista"); var mf = go.AddComponent<MeshFilter>(); var mr = go.AddComponent<MeshRenderer>();
+            var m = new Mesh(); m.vertices = new[] { new Vector3(0, .028f, 0), new Vector3(-.02f, -.016f, 0), new Vector3(.02f, -.016f, 0) }; m.triangles = new[] { 0, 2, 1, 0, 1, 2 }; m.RecalculateNormals(); mf.sharedMesh = m;
+            mr.sharedMaterial = FxMaterial(new Color(1f, .65f, .15f, .95f)); go.transform.SetParent(eye.transform, false); offscreenArrow = go.transform;
+        }
+        var d = RangeTargetForArrow; bool show = false;
+        if (d != null && d.root && (mode == Mode.Round || mode == Mode.Precision || mode == Mode.TimeAttack))
+        {
+            Vector3 to = d.home - eye.transform.position; float ang = Vector3.Angle(eye.transform.forward, to);
+            if (ang > 50f)
+            {
+                Vector3 local = eye.transform.InverseTransformDirection(to); Vector2 dir2 = new Vector2(local.x, local.y); if (dir2.sqrMagnitude < 1e-4f) dir2 = Vector2.right; dir2.Normalize();
+                offscreenArrow.localPosition = new Vector3(dir2.x * .16f, dir2.y * .11f, .6f);
+                offscreenArrow.localRotation = Quaternion.Euler(0, 0, Mathf.Atan2(dir2.y, dir2.x) * Mathf.Rad2Deg - 90f);
+                show = true;
+            }
+        }
+        if (offscreenArrow.gameObject.activeSelf != show) offscreenArrow.gameObject.SetActive(show);
+    }
+
+    // =====================================================================================
+    // INTERFAZ ESPACIAL "ESPECTRO" — panel principal con pestañas y tarjetas + cuenta atrás
+    // =====================================================================================
+    // Estructura: cabecera (título + modo + sala) · pestañas JUGAR / ARMAS / SALA / AJUSTES · contenido · pie de estado.
+    // JUGAR: tarjetas de modo con icono, descripción y duración; se elige una (borde ámbar) y el botón
+    // EMPEZAR dice exactamente a qué modo se entra. Pausa, resultados y práctica tienen su propia página.
+    // Los botones se resaltan al apuntarlos y el panel se abre con una animación corta.
+    string menuTab = "play", selectedMode = "round";
+    readonly Dictionary<Collider, (Renderer r, Material normal, Material hover, Transform t)> menuVisuals = new();
+    Collider uiHoverCollider, lastHoverCollider; float panelOpenedAt;
+    Material uiBg, uiHeader, uiCard, uiCardHover, uiAccent, uiAmber, uiGreen, uiGreenHover, uiRed, uiRedHover, uiTabOn, uiDisabled;
+    readonly Dictionary<string, Material> uiIconMats = new();
+
+    static readonly (string id, string title, string desc, string chip, string icon)[] ModeCards =
+    {
+        ("practice", "PRÁCTICA", "Aprende cada gesto sin prisa", "LIBRE", "target"),
+        ("round", "RONDA", "8 objetivos repartidos por tu sala", "≈ 20 s", "crosshair"),
+        ("precision", "PRECISIÓN", "Paneles y NO-SHOOT: busca la zona A", "6 OBJ.", "scope"),
+        ("time_attack", "CONTRARRELOJ", "Oleadas sin parar hasta que acabe el tiempo", "45 s", "clock"),
+        ("quick", "RÁPIDO", "Parejas fugaces: reflejos puros", "30 s", "bolt"),
+    };
+
+    void EnsureUiMaterials()
+    {
+        if (uiBg) return;
+        uiBg = Mat(new Color(.025f, .045f, .07f)); uiHeader = Mat(new Color(.04f, .08f, .12f));
+        uiCard = Mat(new Color(.07f, .12f, .17f)); uiCardHover = Mat(new Color(.12f, .26f, .34f), true);
+        uiAccent = Mat(new Color(.18f, .85f, 1f), true); uiAmber = Mat(new Color(1f, .62f, .14f), true);
+        uiGreen = Mat(new Color(.1f, .55f, .3f)); uiGreenHover = Mat(new Color(.2f, .85f, .45f), true);
+        uiRed = Mat(new Color(.5f, .1f, .08f)); uiRedHover = Mat(new Color(.9f, .22f, .15f), true);
+        uiTabOn = Mat(new Color(.1f, .22f, .3f)); uiDisabled = Mat(new Color(.12f, .13f, .14f));
+    }
+
+    // ---------- Iconos procedurales (trazos blancos sobre transparente, teñidos por material) ----------
+    Material IconMat(string name, Color tint)
+    {
+        string key = name + tint.ToString();
+        if (uiIconMats.TryGetValue(key, out var m) && m) return m;
+        const int n = 64; var px = new Color32[n * n];
+        void Dot(float x, float y, float th) { int x0 = Mathf.FloorToInt(x - th - 1), x1 = Mathf.CeilToInt(x + th + 1), y0 = Mathf.FloorToInt(y - th - 1), y1 = Mathf.CeilToInt(y + th + 1); for (int yy = Mathf.Max(0, y0); yy <= Mathf.Min(n - 1, y1); yy++) for (int xx = Mathf.Max(0, x0); xx <= Mathf.Min(n - 1, x1); xx++) { float d = Vector2.Distance(new Vector2(xx, yy), new Vector2(x, y)); float a = Mathf.Clamp01(th - d + .5f); if (a > 0) { var c = px[yy * n + xx]; byte al = (byte)Mathf.Max(c.a, a * 255); px[yy * n + xx] = new Color32(255, 255, 255, al); } } }
+        void Line(float ax, float ay, float bx, float by, float th = 2.6f) { int steps = Mathf.CeilToInt(Vector2.Distance(new Vector2(ax, ay), new Vector2(bx, by)) * 2) + 1; for (int i = 0; i <= steps; i++) { float t = i / (float)steps; Dot(Mathf.Lerp(ax, bx, t) * n, Mathf.Lerp(ay, by, t) * n, th); } }
+        void Ring(float cx, float cy, float r, float th = 2.6f, float a0 = 0, float a1 = 360) { int steps = 90; for (int i = 0; i <= steps; i++) { float a = Mathf.Lerp(a0, a1, i / (float)steps) * Mathf.Deg2Rad; Dot((cx + Mathf.Cos(a) * r) * n, (cy + Mathf.Sin(a) * r) * n, th); } }
+        switch (name)
+        {
+            case "target": Ring(.5f, .5f, .4f); Ring(.5f, .5f, .25f); Dot(32, 32, 5); break;
+            case "crosshair": Ring(.5f, .5f, .3f); Line(.5f, .05f, .5f, .3f); Line(.5f, .7f, .5f, .95f); Line(.05f, .5f, .3f, .5f); Line(.7f, .5f, .95f, .5f); Dot(32, 32, 3); break;
+            case "scope": Ring(.5f, .5f, .4f, 3.2f); Line(.5f, .14f, .5f, .86f, 1.6f); Line(.14f, .5f, .86f, .5f, 1.6f); Ring(.5f, .5f, .08f, 1.8f); break;
+            case "clock": Ring(.5f, .45f, .36f, 3f); Line(.5f, .45f, .5f, .7f); Line(.5f, .45f, .66f, .38f); Line(.42f, .92f, .58f, .92f, 3.4f); Line(.5f, .92f, .5f, .82f); break;
+            case "bolt": Line(.6f, .95f, .32f, .5f, 3.4f); Line(.32f, .5f, .62f, .5f, 3.4f); Line(.62f, .5f, .38f, .05f, 3.4f); break;
+            case "rifle": Line(.06f, .55f, .94f, .55f, 3.2f); Line(.06f, .5f, .2f, .4f, 3.2f); Line(.42f, .5f, .38f, .28f, 3.4f); Line(.55f, .55f, .58f, .7f, 2.2f); break;
+            case "knife": Line(.2f, .2f, .75f, .75f, 4.2f); Line(.75f, .75f, .9f, .92f, 2f); Line(.12f, .32f, .32f, .12f, 3f); Line(.06f, .06f, .2f, .2f, 4.6f); break;
+            case "grenade": Ring(.5f, .42f, .27f, 3.4f); Line(.42f, .72f, .58f, .72f, 3.4f); Line(.58f, .72f, .72f, .52f, 2.4f); Ring(.4f, .82f, .07f, 2f); break;
+            case "reload": Ring(.5f, .5f, .32f, 3f, 40, 330); Line(.78f, .66f, .9f, .82f); Line(.78f, .66f, .62f, .78f); break;
+            case "scan": Line(.1f, .1f, .32f, .1f); Line(.1f, .1f, .1f, .32f); Line(.9f, .1f, .68f, .1f); Line(.9f, .1f, .9f, .32f); Line(.1f, .9f, .32f, .9f); Line(.1f, .9f, .1f, .68f); Line(.9f, .9f, .68f, .9f); Line(.9f, .9f, .9f, .68f); Line(.2f, .5f, .8f, .5f, 1.6f); break;
+            case "clear": Line(.25f, .25f, .75f, .75f, 3.6f); Line(.75f, .25f, .25f, .75f, 3.6f); break;
+            case "rack": Line(.12f, .22f, .88f, .22f); Line(.12f, .22f, .12f, .85f); Line(.88f, .22f, .88f, .85f); Line(.12f, .85f, .88f, .85f); Line(.22f, .6f, .78f, .6f, 2f); Line(.3f, .4f, .45f, .4f, 2f); Ring(.66f, .4f, .06f, 2f); break;
+            case "hand": Ring(.5f, .38f, .2f, 2.8f); for (int f = 0; f < 4; f++) Line(.36f + f * .095f, .55f, .36f + f * .095f, .82f - Mathf.Abs(f - 1.5f) * .05f, 2.4f); Line(.3f, .4f, .16f, .58f, 2.4f); break;
+            case "gear": Ring(.5f, .5f, .22f, 3f); for (int s = 0; s < 8; s++) { float a = s * 45 * Mathf.Deg2Rad; Line(.5f + Mathf.Cos(a) * .28f, .5f + Mathf.Sin(a) * .28f, .5f + Mathf.Cos(a) * .4f, .5f + Mathf.Sin(a) * .4f, 3.4f); } break;
+            case "home": Line(.15f, .5f, .5f, .85f); Line(.5f, .85f, .85f, .5f); Line(.25f, .55f, .25f, .15f); Line(.75f, .55f, .75f, .15f); Line(.25f, .15f, .75f, .15f); break;
+            case "play": Line(.3f, .15f, .3f, .85f, 3.4f); Line(.3f, .85f, .8f, .5f, 3.4f); Line(.8f, .5f, .3f, .15f, 3.4f); break;
+            case "pause": Line(.36f, .2f, .36f, .8f, 5f); Line(.64f, .2f, .64f, .8f, 5f); break;
+            case "seat": Line(.3f, .2f, .3f, .55f); Line(.3f, .55f, .75f, .55f); Line(.3f, .55f, .3f, .9f); Line(.75f, .55f, .75f, .2f); break;
+            case "fx": Ring(.5f, .5f, .14f, 3f); for (int s = 0; s < 8; s++) { float a = s * 45 * Mathf.Deg2Rad; Line(.5f + Mathf.Cos(a) * .24f, .5f + Mathf.Sin(a) * .24f, .5f + Mathf.Cos(a) * .4f, .5f + Mathf.Sin(a) * .4f, 2.2f); } break;
+            default: Ring(.5f, .5f, .3f); break;
+        }
+        var tex = new Texture2D(n, n, TextureFormat.RGBA32, false, true) { wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear };
+        tex.SetPixels32(px); tex.Apply(false, true);
+        m = CreateGraphicMaterial("Icono " + name, tex); m.color = tint; uiIconMats[key] = m; return m;
+    }
+
+    // ---------- Primitivas de la interfaz (convención del panel: +Z hacia el jugador) ----------
+    GameObject UiBox(Transform parent, Vector3 pos, Vector2 size, float depth, Material m, string name, bool collider = false)
+    {
+        var b = GameObject.CreatePrimitive(PrimitiveType.Cube); b.name = name; if (!collider) Destroy(b.GetComponent<Collider>());
+        b.transform.SetParent(parent, false); b.transform.localPosition = pos; b.transform.localScale = new Vector3(size.x, size.y, depth);
+        var r = b.GetComponent<Renderer>(); r.sharedMaterial = m; r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off; return b;
+    }
+    TextMesh UiText(Transform parent, Vector3 pos, string text, Color c, float width, float lineH, TextAnchor anchor = TextAnchor.MiddleCenter)
+    {
+        var go = new GameObject("Texto"); go.layer = MenuLayer; go.transform.SetParent(parent, false); go.transform.localPosition = pos; go.transform.localRotation = Quaternion.Euler(0, 180, 0);
+        return NewText(go, text, c, width, lineH, anchor);
+    }
+    void UiIcon(Transform parent, Vector3 pos, float size, string icon, Color tint)
+    {
+        var q = GameObject.CreatePrimitive(PrimitiveType.Quad); q.name = "Icono " + icon; Destroy(q.GetComponent<Collider>());
+        q.transform.SetParent(parent, false); q.transform.localPosition = pos; q.transform.localRotation = Quaternion.Euler(0, 180, 0); q.transform.localScale = new Vector3(size, size, 1);
+        q.GetComponent<Renderer>().sharedMaterial = IconMat(icon, tint);
+    }
+
+    // Botón/tarjeta: caja con colisor (capa de menú), icono opcional, título, subtítulo y etiqueta lateral.
+    Collider UiButton(Transform parent, Vector3 pos, Vector2 size, string action, string title, string sub = null, string icon = null, string chip = null,
+                      bool selected = false, Material normal = null, Material hover = null, bool enabled = true)
+    {
+        normal ??= uiCard; hover ??= uiCardHover; if (!enabled) { normal = uiDisabled; hover = uiDisabled; }
+        if (selected) UiBox(parent, pos + new Vector3(0, 0, .004f), size + new Vector2(.016f, .016f), .022f, uiAmber, "Selección");
+        var b = UiBox(parent, pos + new Vector3(0, 0, .014f), size, .026f, normal, "Botón " + action, true); b.layer = MenuLayer;
+        var col = b.GetComponent<Collider>();
+        if (enabled) { menuActions[col] = action; menuVisuals[col] = (b.GetComponent<Renderer>(), normal, hover, b.transform); }
+        float front = .03f, left = pos.x - size.x * .5f;
+        float textLeft = left + .018f;
+        Color titleColor = enabled ? Color.white : new Color(.5f, .52f, .55f);
+        if (icon != null)
+        {
+            float isz = Mathf.Min(size.y * .62f, .07f);
+            UiIcon(parent, new Vector3(left + .016f + isz * .5f, pos.y + (sub != null ? .004f : 0), front), isz, icon, enabled ? (selected ? new Color(1f, .75f, .3f) : new Color(.45f, .9f, 1f)) : new Color(.4f, .42f, .45f));
+            textLeft = left + .03f + isz;
+        }
+        float textWidth = pos.x + size.x * .5f - textLeft - (chip != null ? .07f : .015f);
+        bool centered = icon == null && sub == null && chip == null;
+        if (centered) UiText(parent, new Vector3(pos.x, pos.y, front), title, titleColor, size.x - .03f, Mathf.Min(.034f, size.y * .42f));
+        else
+        {
+            UiText(parent, new Vector3(textLeft, pos.y + (sub != null ? size.y * .17f : 0), front), title, titleColor, textWidth, Mathf.Min(.028f, size.y * .3f), TextAnchor.MiddleLeft);
+            if (sub != null) UiText(parent, new Vector3(textLeft, pos.y - size.y * .2f, front), Wrap(sub, 34), new Color(.66f, .78f, .86f), textWidth, .014f, TextAnchor.MiddleLeft);
+        }
+        if (chip != null)
+        {
+            Vector3 cp = new(pos.x + size.x * .5f - .04f, pos.y + size.y * .5f - .022f, front - .002f);
+            UiBox(parent, cp + new Vector3(0, 0, -.004f), new Vector2(.064f, .026f), .006f, selected ? uiAmber : uiHeader, "Etiqueta");
+            UiText(parent, cp + new Vector3(0, 0, .002f), chip, selected ? new Color(.1f, .06f, 0) : new Color(.6f, .9f, 1f), .056f, .016f);
+        }
+        return col;
+    }
+
+    void RefreshSpatialMenu()
+    {
+        if (!SpatialUi || !eye) return;
+        if (worldPanel) Destroy(worldPanel.gameObject); menuActions.Clear(); menuVisuals.Clear(); lastHoverCollider = null;
+        bool show = mode == Mode.Menu || mode == Mode.Paused || mode == Mode.Results || mode == Mode.Practice;
+        if (!show) return;
+        EnsureUiMaterials();
+        worldPanel = new GameObject("Panel espacial Espectro").transform;
+        worldPanel.localScale = Vector3.one * .8f; PlaceMenuPanel(); menuOutOfViewTime = 0; panelOpenedAt = Time.time;
+        var p = worldPanel;
+        const float W = 1.04f, H = .74f;
+        // Fondo con marco cian y barra de cabecera.
+        UiBox(p, Vector3.zero, new Vector2(W, H), .02f, uiBg, "Fondo");
+        UiBox(p, new Vector3(0, H * .5f, .002f), new Vector2(W + .01f, .008f), .024f, uiAccent, "Marco superior");
+        UiBox(p, new Vector3(0, -H * .5f, .002f), new Vector2(W + .01f, .006f), .024f, uiAccent, "Marco inferior");
+        UiBox(p, new Vector3(0, .31f, .006f), new Vector2(W - .02f, .095f), .016f, uiHeader, "Cabecera");
+        UiIcon(p, new Vector3(-W * .5f + .055f, .31f, .016f), .06f, "crosshair", new Color(.3f, .92f, 1f));
+        UiText(p, new Vector3(-W * .5f + .1f, .325f, .016f), "ESPECTRO DE SALA", new Color(.3f, .92f, 1f), .36f, .036f, TextAnchor.MiddleLeft);
+        UiText(p, new Vector3(-W * .5f + .1f, .287f, .016f), scanValid ? $"Sala lista · {targetPoints.Count} puntos de objetivo" : "Sala sin cargar · ve a SALA", scanValid ? new Color(.55f, .85f, .6f) : new Color(1f, .6f, .3f), .36f, .014f, TextAnchor.MiddleLeft);
+        string chipText = mode switch { Mode.Paused => "EN PAUSA", Mode.Results => "RESULTADOS", Mode.Practice => "PRÁCTICA", _ => "MENÚ" };
+        UiBox(p, new Vector3(W * .5f - .1f, .31f, .014f), new Vector2(.16f, .045f), .008f, mode == Mode.Paused ? uiAmber : uiTabOn, "Modo actual");
+        UiText(p, new Vector3(W * .5f - .1f, .31f, .02f), chipText, mode == Mode.Paused ? new Color(.12f, .07f, 0) : Color.white, .14f, .022f);
+
+        if (mode == Mode.Practice) BuildPracticePage(p);
+        else if (mode == Mode.Paused) BuildPausePage(p);
+        else if (mode == Mode.Results) BuildResultsPage(p);
+        else
+        {
+            string[] tabs = { "play", "weapons", "room", "settings" }; string[] names = { "JUGAR", "ARMAS", "SALA", "AJUSTES" }; string[] icons = { "play", "rifle", "scan", "gear" };
+            for (int i = 0; i < 4; i++)
+            {
+                bool on = menuTab == tabs[i]; float x = -.39f + i * .26f;
+                UiButton(p, new Vector3(x, .21f, 0), new Vector2(.24f, .065f), "tab:" + tabs[i], names[i], null, icons[i], null, false, on ? uiTabOn : uiBg, uiCardHover);
+                if (on) UiBox(p, new Vector3(x, .174f, .03f), new Vector2(.2f, .007f), .004f, uiAmber, "Pestaña activa");
+            }
+            if (menuTab == "weapons") BuildWeaponsPage(p); else if (menuTab == "room") BuildRoomPage(p); else if (menuTab == "settings") BuildSettingsPage(p); else BuildPlayPage(p);
+        }
+        // Pie: estado actual en una línea.
+        UiText(p, new Vector3(0, -.335f, .012f), Wrap(status, 90), new Color(.7f, .8f, .86f), W - .08f, .016f);
+    }
+
+    void BuildPlayPage(Transform p)
+    {
+        // 5 tarjetas (3 + 2) y el botón EMPEZAR que nombra el modo elegido.
+        for (int i = 0; i < ModeCards.Length; i++)
+        {
+            var c = ModeCards[i]; int row = i / 3, col = i % 3;
+            Vector3 pos = new(-.33f + col * .33f, .07f - row * .2f, 0);
+            UiButton(p, pos, new Vector2(.31f, .18f), "pick:" + c.id, c.title, c.desc, c.icon, c.chip, selectedMode == c.id);
+        }
+        var sel = ModeCards.FirstOrDefault(c => c.id == selectedMode);
+        bool can = scanValid || sim;
+        UiButton(p, new Vector3(.33f, -.13f, 0), new Vector2(.31f, .18f), "start", can ? $"EMPEZAR »" : "CARGA LA SALA", can ? sel.title : "Pestaña SALA → Recargar mapa", "play", null, false, uiGreen, uiGreenHover, can);
+    }
+
+    void BuildWeaponsPage(Transform p)
+    {
+        UiButton(p, new Vector3(-.33f, .07f, 0), new Vector2(.31f, .18f), "equip:rifle", "FUSIL", "Puño en la empuñadura · índice = gatillo", "rifle", weaponMode == WeaponMode.Rifle ? "EQUIPADO" : null, weaponMode == WeaponMode.Rifle);
+        UiButton(p, new Vector3(0, .07f, 0), new Vector2(.31f, .18f), "equip:knife", "CUCHILLO", "Puño para sujetar · abre la mano al lanzar", "knife", weaponMode == WeaponMode.Knife ? "EQUIPADO" : null, weaponMode == WeaponMode.Knife);
+        UiButton(p, new Vector3(.33f, .07f, 0), new Vector2(.31f, .18f), "equip:grenade", "GRANADA", "Aparece delante de ti · pinza en la anilla", "grenade");
+        UiButton(p, new Vector3(-.165f, -.13f, 0), new Vector2(.64f, .18f), "rack", "RECOLOCAR ARMERO", "Lo mueve a la pared que tienes delante", "rack");
+        UiButton(p, new Vector3(.33f, -.13f, 0), new Vector2(.31f, .18f), "zoom", $"AUMENTO {lens}×", "También: estira y recoge el índice de apoyo", "scope");
+    }
+
+    void BuildRoomPage(Transform p)
+    {
+        UiButton(p, new Vector3(-.165f, .07f, 0), new Vector2(.64f, .18f), "reload", scanValid ? "ACTUALIZAR MAPA" : "RECARGAR MAPA", "Lee la sala guardada en las gafas", "reload");
+        UiButton(p, new Vector3(.33f, .07f, 0), new Vector2(.31f, .18f), "capture", "CAPTURAR SALA", "Abre la configuración de espacio", "scan");
+        UiButton(p, new Vector3(-.33f, -.13f, 0), new Vector2(.31f, .18f), "clear_marks", "LIMPIAR DAÑOS", "Impactos, quemaduras, boquetes y pintura (también los guardados)", "clear");
+        UiButton(p, new Vector3(0, -.13f, 0), new Vector2(.31f, .18f), "rack", "ARMERO AQUÍ", "A la pared de delante", "rack");
+        UiText(p, new Vector3(.33f, -.13f, .03f), $"Paredes · suelo · muebles\n{targetPoints.Count(t => t.family == Family.Wall)} · {targetPoints.Count(t => t.family == Family.Floor)} · {targetPoints.Count(t => t.family == Family.Furniture)}\n{furnitureBoxes.Count} coberturas" + (ceilingY > 0 ? " · techo" : ""), new Color(.6f, .85f, .95f), .28f, .02f);
+    }
+
+    void BuildSettingsPage(Transform p)
+    {
+        UiButton(p, new Vector3(-.33f, .07f, 0), new Vector2(.31f, .18f), "left", "MANO", options.leftHanded ? "Zurdo: la izquierda dispara" : "Diestro: la derecha dispara", "hand", options.leftHanded ? "ZURDO" : "DIESTRO");
+        UiButton(p, new Vector3(0, .07f, 0), new Vector2(.31f, .18f), "seated", "MODO SENTADO", "Funda y HUD más bajos", "seat", options.seated ? "SÍ" : "NO", options.seated);
+        UiButton(p, new Vector3(.33f, .07f, 0), new Vector2(.31f, .18f), "effects", "EFECTOS", options.reduceEffects ? "Reducidos: menos partículas" : "Completos", "fx", options.reduceEffects ? "MÍNIMOS" : "TODOS");
+        UiButton(p, new Vector3(-.33f, -.13f, 0), new Vector2(.31f, .18f), "accessible", "ZOOM ACCESIBLE", "Aumento sin acercar la mira", "scope", options.accessibleZoom ? "SÍ" : "NO", options.accessibleZoom);
+        UiButton(p, new Vector3(0, -.13f, 0), new Vector2(.31f, .18f), "spectral", "VISIÓN ESPECTRAL", "Tu sala en blanco y negro con bordes cian", "scan", spectralVision ? "ACTIVA" : "NO", spectralVision);
+    }
+
+    void BuildPausePage(Transform p)
+    {
+        UiButton(p, new Vector3(-.165f, .1f, 0), new Vector2(.64f, .22f), "resume", "REANUDAR", "El tiempo sigue donde lo dejaste", "play", null, false, uiGreen, uiGreenHover);
+        UiButton(p, new Vector3(.33f, .1f, 0), new Vector2(.31f, .22f), "home", "SALIR AL MENÚ", "Abandona la prueba", "home", null, false, uiRed, uiRedHover);
+        UiButton(p, new Vector3(-.33f, -.14f, 0), new Vector2(.31f, .16f), "weapon", "CAMBIAR ARMA", weaponMode == WeaponMode.Rifle ? "Ahora: fusil" : "Ahora: cuchillo", weaponMode == WeaponMode.Rifle ? "rifle" : "knife");
+        UiButton(p, new Vector3(0, -.14f, 0), new Vector2(.31f, .16f), "breach", "ZONA DE GRANADA", "Reto de lanzamiento", "grenade");
+        UiButton(p, new Vector3(.33f, -.14f, 0), new Vector2(.31f, .16f), "relay", "RELEVO", "Aros en orden + zona", "target");
+    }
+
+    void BuildResultsPage(Transform p)
+    {
+        int shots = Mathf.Max(1, attempts); float acc = hits * 100f / shots;
+        UiBox(p, new Vector3(-.17f, .06f, .006f), new Vector2(.62f, .27f), .014f, uiCard, "Marcador");
+        UiText(p, new Vector3(-.17f, .14f, .016f), $"{score}", new Color(1f, .75f, .3f), .3f, .1f);
+        UiText(p, new Vector3(-.17f, .065f, .016f), "PUNTOS", new Color(.7f, .8f, .86f), .2f, .02f);
+        UiText(p, new Vector3(-.17f, -.02f, .016f), $"Impactos {hits}/{attempts} · precisión {acc:F0}% · mejor racha {bestStreak}\nSin batir {omitted} · NO-SHOOT {decoys}", new Color(.75f, .88f, .95f), .58f, .02f);
+        UiButton(p, new Vector3(.33f, .06f, 0), new Vector2(.31f, .27f), "repeat", "REPETIR", quickMode ? "Otra vez el modo rápido" : lastTimeAttack ? "Otra contrarreloj" : "Misma prueba", "reload", null, false, uiGreen, uiGreenHover);
+        UiButton(p, new Vector3(-.33f, -.17f, 0), new Vector2(.31f, .14f), "new", "NUEVA RONDA", null, "crosshair");
+        UiButton(p, new Vector3(0, -.17f, 0), new Vector2(.31f, .14f), "quick", "RÁPIDO", null, "bolt");
+        UiButton(p, new Vector3(.33f, -.17f, 0), new Vector2(.31f, .14f), "home", "MENÚ", null, "home");
+    }
+
+    void BuildPracticePage(Transform p)
+    {
+        string[] steps = { "Agarre", "Apoyo", "Óptica", "Pulso", "Bloqueo", "Acierto y fallo" };
+        for (int i = 0; i < steps.Length; i++)
+        {
+            int row = i / 3, col = i % 3;
+            UiButton(p, new Vector3(-.33f + col * .33f, .14f - row * .13f, 0), new Vector2(.31f, .11f), "practice:" + steps[i], steps[i].ToUpperInvariant(), null, null, practiceDone.Contains(steps[i]) ? "HECHO" : null, practiceStep == steps[i]);
+        }
+        UiButton(p, new Vector3(-.33f, -.17f, 0), new Vector2(.31f, .13f), "breach", "GRANADA", null, "grenade");
+        UiButton(p, new Vector3(0, -.17f, 0), new Vector2(.31f, .13f), "relay", "RELEVO", null, "target");
+        UiButton(p, new Vector3(.33f, -.17f, 0), new Vector2(.31f, .13f), "home", "SALIR", null, "home", null, false, uiRed, uiRedHover);
+    }
+
+    // Resaltado al apuntar + animación de apertura del panel.
+    void UpdateMenuHover()
+    {
+        if (worldPanel)
+        {
+            float k = Mathf.Clamp01((Time.time - panelOpenedAt) / .18f), e = 1 - (1 - k) * (1 - k);
+            worldPanel.localScale = Vector3.one * .8f * Mathf.Lerp(.86f, 1f, e);
+        }
+        Collider hover = null;
+        Ray r = sim ? GetAimRay() : menuRay;
+        if ((sim ? questHudPreview : true) && Physics.Raycast(r, out var h, 2.2f, 1 << MenuLayer, QueryTriggerInteraction.Ignore) && menuVisuals.ContainsKey(h.collider)) hover = h.collider;
+        uiHoverCollider = hover;
+        if (hover == lastHoverCollider) return;
+        if (lastHoverCollider && menuVisuals.TryGetValue(lastHoverCollider, out var old) && old.r) { old.r.sharedMaterial = old.normal; old.t.localPosition = new Vector3(old.t.localPosition.x, old.t.localPosition.y, .014f); }
+        if (hover && menuVisuals.TryGetValue(hover, out var v) && v.r) { v.r.sharedMaterial = v.hover; v.t.localPosition = new Vector3(v.t.localPosition.x, v.t.localPosition.y, .022f); Play(cueTone, options.effectsVolume * .12f); }
+        lastHoverCollider = hover;
+    }
+
+    // ---------- Cuenta atrás grande antes de cada cadena: 3 · 2 · 1 · ¡YA! ----------
+    Transform countdownRoot; TextMesh countdownText, countdownSub; LineRenderer countdownRing; int lastCountShown = -1; float countPunchAt;
+    void UpdateCountdown(float dt)
+    {
+        bool active = !sim && stringStartAt > 0 && (mode == Mode.Round || mode == Mode.Precision || mode == Mode.TimeAttack);
+        float remain = stringStartAt - Time.time;
+        bool show = active && remain > -.7f && (stringEndAt == 0);
+        if (!show) { if (countdownRoot && countdownRoot.gameObject.activeSelf) countdownRoot.gameObject.SetActive(false); lastCountShown = -1; return; }
+        if (!countdownRoot)
+        {
+            countdownRoot = new GameObject("Cuenta atrás").transform;
+            var num = new GameObject("Número"); num.transform.SetParent(countdownRoot, false); countdownText = NewText(num, "3", Color.white, .5f, .26f);
+            var sub = new GameObject("Indicación"); sub.transform.SetParent(countdownRoot, false); sub.transform.localPosition = new Vector3(0, -.2f, 0); countdownSub = NewText(sub, "EMPUÑA EL ARMA", new Color(.7f, .9f, 1f), .5f, .04f);
+            var ring = new GameObject("Anillo"); ring.transform.SetParent(countdownRoot, false); countdownRing = ring.AddComponent<LineRenderer>(); countdownRing.useWorldSpace = false; countdownRing.loop = false; countdownRing.positionCount = 61; countdownRing.widthMultiplier = .012f; countdownRing.sharedMaterial = FxMaterial(new Color(.3f, .92f, 1f, .9f));
+        }
+        if (!countdownRoot.gameObject.activeSelf) { countdownRoot.gameObject.SetActive(true); countdownRoot.position = eye.transform.position + FlatForward() * 1.3f; }
+        // Sigue a la mirada con suavidad, a 1,3 m y a la altura de los ojos.
+        Vector3 target = eye.transform.position + FlatForward() * 1.3f; countdownRoot.position = Vector3.Lerp(countdownRoot.position, target, 1 - Mathf.Exp(-dt * 6f));
+        countdownRoot.rotation = Quaternion.LookRotation(countdownRoot.position - eye.transform.position, Vector3.up);
+        if (remain > 0)
+        {
+            int n = Mathf.CeilToInt(remain);
+            if (n != lastCountShown) { lastCountShown = n; countPunchAt = Time.time; Play(cueTone, options.effectsVolume * .8f); }
+            countdownText.text = n.ToString(); countdownText.color = n >= 3 ? new Color(.3f, .92f, 1f) : n == 2 ? new Color(1f, .8f, .3f) : new Color(1f, .5f, .2f);
+            countdownSub.text = weaponMode == WeaponMode.Rifle ? (rifleHeld ? "APUNTA HACIA DELANTE" : "EMPUÑA EL FUSIL") : "PREPARA EL CUCHILLO";
+            float frac = remain - Mathf.Floor(remain); if (frac == 0) frac = 1;
+            int pts = Mathf.Max(2, Mathf.RoundToInt(60 * frac) + 1); countdownRing.positionCount = pts;
+            for (int i = 0; i < pts; i++) { float a = (90 - i / 60f * 360f) * Mathf.Deg2Rad; countdownRing.SetPosition(i, new Vector3(Mathf.Cos(a) * .2f, Mathf.Sin(a) * .2f + .02f, .01f)); }
+        }
+        else
+        {
+            if (lastCountShown != 0) { lastCountShown = 0; countPunchAt = Time.time; }
+            countdownText.text = "¡YA!"; countdownText.color = new Color(.3f, 1f, .5f); countdownSub.text = ""; countdownRing.positionCount = 0;
+        }
+        float punch = 1 + .35f * (1 - Mathf.Clamp01((Time.time - countPunchAt) / .25f));
+        countdownText.transform.localScale = countdownText.transform.localScale.normalized * countdownText.transform.localScale.magnitude; // FitTexts fija la escala base
+        countdownRoot.localScale = Vector3.one * punch;
+    }
+
+    // =====================================================================================
+    // INTERACCIÓN CON LA SALA REAL
+    // =====================================================================================
+
+    // ---------- 1. Passthrough reactivo y «Visión espectral» ----------
+    // La explosión deslumbra la imagen real (brillo arriba, saturación abajo) y se recupera.
+    // La Visión espectral pasa la sala a blanco y negro con bordes cian (útil con el sonar).
+    OVRPassthroughLayer passthroughLayer; float ptFlash, ptDesat; bool spectralVision; Vector3 ptLast = new(99, 99, 99);
+
+    void PassthroughFlash(float strength) { ptFlash = Mathf.Max(ptFlash, strength); ptDesat = Mathf.Max(ptDesat, strength * .8f); }
+
+    void UpdatePassthroughFx(float dt)
+    {
+        if (!passthroughLayer) return;
+        ptFlash = Mathf.MoveTowards(ptFlash, 0, dt * 2.2f); ptDesat = Mathf.MoveTowards(ptDesat, 0, dt * .9f);
+        float brightness = ptFlash * .55f, contrast = spectralVision ? .25f : 0f, saturation = spectralVision ? -1f : -ptDesat * .6f;
+        var v = new Vector3(Mathf.Round(brightness * 100) / 100, Mathf.Round(contrast * 100) / 100, Mathf.Round(saturation * 100) / 100);
+        if (v != ptLast) { ptLast = v; passthroughLayer.SetBrightnessContrastSaturation(v.x, v.y, v.z); }
+        if (passthroughLayer.edgeRenderingEnabled != spectralVision) { passthroughLayer.edgeRenderingEnabled = spectralVision; passthroughLayer.edgeColor = new Color(.3f, .92f, 1f, .9f); }
+    }
+
+    // ---------- 2. Boquetes que atraviesan la pared (stencil + cavidad) ----------
+    Material holeMaskMat, cavityMat, holeRimMat; Texture2D holeRimTex; readonly List<GameObject> portalHoles = new();
+
+    bool EnsureHoleMaterials()
+    {
+        if (holeMaskMat) return true;
+        var maskShader = Resources.Load<Shader>("HoleMask"); var cavShader = Resources.Load<Shader>("CavityUnlit");
+        if (!maskShader || !cavShader) { Debug.LogWarning("Shaders de boquete no disponibles; se usan pegatinas."); return false; }
+        holeRimTex = CreateHoleRimGraphic();
+        holeMaskMat = new Material(maskShader) { name = "Máscara de boquete", mainTexture = holeRimTex }; holeMaskMat.SetFloat("_Cutoff", .5f);
+        cavityMat = new Material(cavShader) { name = "Cavidad del boquete" };
+        holeRimMat = CreateGraphicMaterial("Borde roto del boquete", holeRimTex);
+        return true;
+    }
+
+    // Textura del agujero: alfa 1 dentro del contorno irregular (para la máscara); el anillo exterior es el
+    // borde roto con grietas (para el decal). El decal usa la misma textura pero sólo pinta el borde.
+    Texture2D CreateHoleRimGraphic()
+    {
+        const int size = 192; var tex = new Texture2D(size, size, TextureFormat.RGBA32, false, true) { wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear };
+        var px = new Color32[size * size]; float sx = UnityEngine.Random.value * 30f;
+        var cracks = new List<(float a, float len)>(); for (int i = 0; i < 8; i++) cracks.Add((i / 8f * Mathf.PI * 2 + UnityEngine.Random.Range(-.3f, .3f), UnityEngine.Random.Range(.7f, .98f)));
+        for (int y = 0; y < size; y++) for (int x = 0; x < size; x++)
+        {
+            float u = (x + .5f) / size * 2 - 1, v = (y + .5f) / size * 2 - 1, r = Mathf.Sqrt(u * u + v * v), ang = Mathf.Atan2(v, u);
+            float hole = .4f + .08f * Mathf.PerlinNoise(sx + Mathf.Cos(ang) * 3f, sx + Mathf.Sin(ang) * 3f);
+            Color c = new(0, 0, 0, 0);
+            if (r < hole) c = new Color(0, 0, 0, 1); // interior: la máscara recorta aquí; el decal lo ignora (color negro, ver material)
+            else if (r < hole + .07f) { float t = (r - hole) / .07f; c = Color.Lerp(new Color(.62f, .6f, .56f, .98f), new Color(.32f, .3f, .28f, .7f), t); }
+            else if (r < hole + .2f) { float t = (r - hole - .07f) / .13f; c = new Color(.12f, .1f, .09f, .45f * (1 - t)); } // polvo/hollín
+            foreach (var (ca, len) in cracks)
+            {
+                if (r < hole || r > len) continue;
+                float bend = ca + Mathf.Sin(r * 10f) * .06f; float d = Mathf.Abs(Mathf.DeltaAngle(ang * Mathf.Rad2Deg, bend * Mathf.Rad2Deg)) * Mathf.Deg2Rad * r;
+                float w = Mathf.Lerp(.013f, .002f, (r - hole) / (len - hole)); if (d < w) { float a = (1 - d / w) * (1 - (r - hole) / (len - hole)); c = Color.Lerp(c, new Color(.05f, .04f, .035f, 1), a); c.a = Mathf.Max(c.a, a); }
+            }
+            px[y * size + x] = c;
+        }
+        tex.SetPixels32(px); tex.Apply(false, true); return tex;
+    }
+
+    // Cavidad: tubo irregular que se estrecha hacia dentro con fondo; borde claro (yeso) y fondo oscuro.
+    Mesh BuildCavityMesh(float radius, float depth)
+    {
+        const int seg = 24, rings = 5; var verts = new List<Vector3>(); var cols = new List<Color>(); var tris = new List<int>();
+        float seed = UnityEngine.Random.value * 10f;
+        for (int k = 0; k <= rings; k++)
+        {
+            float t = k / (float)rings, z = -depth * t, rr = radius * Mathf.Lerp(1f, .55f, t);
+            for (int i = 0; i < seg; i++)
+            {
+                float a = i / (float)seg * Mathf.PI * 2, n = .82f + .3f * Mathf.PerlinNoise(seed + Mathf.Cos(a) * 2f + k * .7f, seed + Mathf.Sin(a) * 2f);
+                verts.Add(new Vector3(Mathf.Cos(a) * rr * n, Mathf.Sin(a) * rr * n, z));
+                float shade = Mathf.Lerp(.62f, .07f, Mathf.Pow(t, .7f)) * (k % 2 == 0 ? 1f : .86f); // bandas tipo ladrillo/capas
+                cols.Add(new Color(shade, shade * .95f, shade * .88f, 1));
+            }
+        }
+        for (int k = 0; k < rings; k++) for (int i = 0; i < seg; i++)
+        {
+            int a = k * seg + i, b = k * seg + (i + 1) % seg, c = (k + 1) * seg + i, d = (k + 1) * seg + (i + 1) % seg;
+            tris.AddRange(new[] { a, c, b, b, c, d });
+        }
+        int center = verts.Count; verts.Add(new Vector3(0, 0, -depth)); cols.Add(new Color(.03f, .03f, .03f, 1));
+        int last = rings * seg; for (int i = 0; i < seg; i++) tris.AddRange(new[] { last + i, center, last + (i + 1) % seg });
+        var m = new Mesh { name = "Cavidad" }; m.SetVertices(verts); m.SetColors(cols); m.SetTriangles(tris, 0); m.RecalculateBounds(); return m;
+    }
+
+    GameObject CreatePortalHole(Vector3 point, Vector3 normal, float size, Transform parent)
+    {
+        if (!EnsureHoleMaterials()) return null;
+        Vector3 up = Mathf.Abs(Vector3.Dot(normal, Vector3.up)) > .94f ? Vector3.forward : Vector3.up;
+        var root = new GameObject("Boquete · atraviesa la pared");
+        root.transform.SetPositionAndRotation(point, Quaternion.LookRotation(normal, up) * Quaternion.Euler(0, 0, UnityEngine.Random.Range(0f, 360f)));
+        // Máscara (recorta la pared) un pelo por delante de la superficie.
+        var mask = GameObject.CreatePrimitive(PrimitiveType.Quad); mask.name = "Máscara"; Destroy(mask.GetComponent<Collider>());
+        mask.transform.SetParent(root.transform, false); mask.transform.localPosition = new Vector3(0, 0, .006f); mask.transform.localScale = new Vector3(size, size, 1);
+        var mr = mask.GetComponent<MeshRenderer>(); mr.sharedMaterial = holeMaskMat; mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+        // Cavidad detrás de la pared.
+        var cav = new GameObject("Cavidad"); cav.transform.SetParent(root.transform, false); cav.transform.localPosition = new Vector3(0, 0, .004f);
+        cav.AddComponent<MeshFilter>().sharedMesh = BuildCavityMesh(size * .42f, Mathf.Clamp(size * .55f, .12f, .3f));
+        var cr = cav.AddComponent<MeshRenderer>(); cr.sharedMaterial = cavityMat; cr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+        // Varillas de armadura cruzando el hueco.
+        var rebar = Mat(new Color(.18f, .12f, .09f));
+        for (int i = 0; i < 2; i++)
+        {
+            var bar = GameObject.CreatePrimitive(PrimitiveType.Cylinder); bar.name = "Varilla"; Destroy(bar.GetComponent<Collider>());
+            bar.transform.SetParent(root.transform, false); bar.transform.localPosition = new Vector3(0, (i - .5f) * size * .22f, -.06f - i * .03f);
+            bar.transform.localRotation = Quaternion.Euler(0, 0, 90 + UnityEngine.Random.Range(-15f, 15f)); bar.transform.localScale = new Vector3(.008f, size * .5f, .008f);
+            bar.GetComponent<Renderer>().sharedMaterial = rebar;
+        }
+        // Borde roto + grietas por delante (decal transparente).
+        var rim = GameObject.CreatePrimitive(PrimitiveType.Quad); rim.name = "Borde roto"; Destroy(rim.GetComponent<Collider>());
+        rim.transform.SetParent(root.transform, false); rim.transform.localPosition = new Vector3(0, 0, .009f); rim.transform.localRotation = Quaternion.Euler(0, 180, 0); rim.transform.localScale = new Vector3(size, size, 1);
+        rim.GetComponent<Renderer>().sharedMaterial = holeRimMat;
+        if (parent) root.transform.SetParent(parent, true);
+        portalHoles.Add(root); while (portalHoles.Count > 6) { var o = portalHoles[0]; portalHoles.RemoveAt(0); if (o) Destroy(o); }
+        return root;
+    }
+
+    // ---------- 3. Daños persistentes anclados a la sala (UUID de las anclas MRUK) ----------
+    [Serializable] public sealed class DamageRecord { public string uuid, type; public Vector3 p; public Quaternion r; public float s; }
+    [Serializable] public sealed class DamageFile { public List<DamageRecord> items = new(); }
+    DamageFile damageFile = new(); bool damageDirty; float damageSaveAt;
+    string DamagePath => Path.Combine(Application.persistentDataPath, "espectro-damage.json");
+
+    MRUKAnchor AnchorFor(Collider c, Vector3 point)
+    {
+        var a = c ? c.GetComponentInParent<MRUKAnchor>() : null; if (a) return a;
+        var room = mruk ? mruk.GetCurrentRoom() : null; if (!room) return null;
+        MRUKAnchor best = null; float bd = float.MaxValue;
+        foreach (var x in room.Anchors) { if (!x) continue; float d = Vector3.Distance(x.transform.position, point); if (d < bd) { bd = d; best = x; } }
+        return best;
+    }
+
+    void RecordDamage(string type, Transform mark, Collider surface, float size)
+    {
+        if (sim || !mark) return;
+        var a = AnchorFor(surface, mark.position); if (!a || a.Anchor.Uuid == Guid.Empty) return;
+        damageFile.items.Add(new DamageRecord { uuid = a.Anchor.Uuid.ToString(), type = type, p = a.transform.InverseTransformPoint(mark.position), r = Quaternion.Inverse(a.transform.rotation) * mark.rotation, s = size });
+        while (damageFile.items.Count > 80) damageFile.items.RemoveAt(0);
+        damageDirty = true; damageSaveAt = Time.time + 2f;
+    }
+
+    void UpdateDamageSave()
+    {
+        if (!damageDirty || Time.time < damageSaveAt) return; damageDirty = false;
+        try { File.WriteAllText(DamagePath, JsonUtility.ToJson(damageFile)); } catch (Exception e) { Debug.LogWarning("No se pudo guardar el daño: " + e.Message); }
+    }
+
+    void RestoreDamage(MRUKRoom room)
+    {
+        foreach (var m in scorchMarks) if (m) Destroy(m); scorchMarks.Clear();
+        foreach (var h in portalHoles) if (h) Destroy(h); portalHoles.Clear();
+        try { damageFile = File.Exists(DamagePath) ? JsonUtility.FromJson<DamageFile>(File.ReadAllText(DamagePath)) ?? new DamageFile() : new DamageFile(); }
+        catch { damageFile = new DamageFile(); }
+        if (!scorchTexture) { scorchTexture = CreateScorchGraphic(false); emberTexture = CreateScorchGraphic(true); scorchMaterial = CreateGraphicMaterial("Quemadura de explosión", scorchTexture); }
+        int restored = 0;
+        foreach (var rec in damageFile.items)
+        {
+            var a = room.Anchors.FirstOrDefault(x => x && x.Anchor.Uuid != Guid.Empty && x.Anchor.Uuid.ToString() == rec.uuid); if (!a) continue;
+            Vector3 pos = a.transform.TransformPoint(rec.p); Quaternion rot = a.transform.rotation * rec.r;
+            if (rec.type == "hole") { var h = CreatePortalHole(pos, rot * Vector3.forward, rec.s, a.transform); if (h) h.transform.rotation = rot; }
+            else
+            {
+                var q = GameObject.CreatePrimitive(PrimitiveType.Quad); q.name = "Daño restaurado · " + rec.type; Destroy(q.GetComponent<Collider>());
+                q.transform.SetPositionAndRotation(pos, rot); q.transform.localScale = Vector3.one * rec.s; q.transform.SetParent(a.transform, true);
+                if (rec.type == "crater" && !craterTexture) { craterTexture = CreateCraterGraphic(); craterMaterial = CreateGraphicMaterial("Boquete de explosión", craterTexture); }
+                q.GetComponent<Renderer>().sharedMaterial = rec.type == "crater" ? craterMaterial : scorchMaterial; scorchMarks.Add(q);
+            }
+            restored++;
+        }
+        Log("damage_restore", $"records={damageFile.items.Count} restored={restored}");
+        if (restored > 0) status = $"Tu sala recuerda {restored} daños de la última sesión.";
+    }
+
+    void ClearAllDamage()
+    {
+        foreach (var m in scorchMarks) if (m) Destroy(m); scorchMarks.Clear();
+        foreach (var h in portalHoles) if (h) Destroy(h); portalHoles.Clear();
+        foreach (var s in paintStrokes) if (s) Destroy(s.gameObject); paintStrokes.Clear();
+        damageFile.items.Clear(); damageDirty = true; damageSaveAt = Time.time;
+    }
+
+    // ---------- 4a. Pintar en la sala con el dedo índice ----------
+    // Pose «apuntar» (índice estirado, resto cerrados) sin arma en esa mano; la yema toca la superficie → trazo luminoso.
+    readonly List<LineRenderer> paintStrokes = new(); LineRenderer currentStroke; float strokeLiftTime; Material paintMat;
+    void UpdateFingerPaint(float dt)
+    {
+        var h = domHand;
+        bool pose = h.tracked && h.indexCurl < .3f && (h.middleCurl + h.ringCurl + h.littleCurl) / 3f > .55f && !rifleHeld && !knifeInHand && grenadeHand != domHand && !uiHover;
+        bool touching = false; RaycastHit hit = default;
+        if (pose)
+        {
+            Vector3 dir = (h.indexTip - h.indexProximal).normalized;
+            touching = Physics.Raycast(h.indexTip - dir * .02f, dir, out hit, .045f, 1 << OccluderLayer, QueryTriggerInteraction.Ignore);
+        }
+        if (!touching) { strokeLiftTime += dt; if (strokeLiftTime > .2f) currentStroke = null; return; }
+        strokeLiftTime = 0;
+        Vector3 p = hit.point + hit.normal * .004f;
+        if (currentStroke && currentStroke.positionCount > 0 && Vector3.Distance(currentStroke.GetPosition(currentStroke.positionCount - 1), p) > .08f) currentStroke = null; // salto: trazo nuevo
+        if (!currentStroke)
+        {
+            if (!paintMat) paintMat = FxMaterial(new Color(.3f, .95f, 1f, .95f));
+            var go = new GameObject("Trazo espectral"); currentStroke = go.AddComponent<LineRenderer>(); currentStroke.useWorldSpace = true; currentStroke.positionCount = 0;
+            currentStroke.widthMultiplier = .012f; currentStroke.numCapVertices = 4; currentStroke.numCornerVertices = 2; currentStroke.sharedMaterial = paintMat;
+            currentStroke.alignment = LineAlignment.TransformZ; go.transform.rotation = Quaternion.LookRotation(-hit.normal);
+            currentStroke.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            paintStrokes.Add(currentStroke); while (paintStrokes.Count > 40) { var o = paintStrokes[0]; paintStrokes.RemoveAt(0); if (o) Destroy(o.gameObject); }
+            Play(cueTone, options.effectsVolume * .15f);
+        }
+        int n = currentStroke.positionCount;
+        if (n == 0 || Vector3.Distance(currentStroke.GetPosition(n - 1), p) > .006f) { if (n < 400) { currentStroke.positionCount = n + 1; currentStroke.SetPosition(n, p); } }
+    }
+
+    // ---------- 4b. Golpe de sonar: palma abierta contra una superficie real ----------
+    // Una onda recorre la malla de la sala desde el punto del golpe y revela por dónde saldrán los próximos objetivos.
+    float sonarCooldown; readonly List<(Vector3 p, Vector3 n, float d)> sonarHits = new(); float sonarStart = -99; Vector3 sonarOrigin; readonly List<GameObject> sonarDots = new(); Material sonarMat;
+    void UpdateSonar(float dt)
+    {
+        if (sonarCooldown > 0) sonarCooldown -= dt;
+        foreach (var h in new[] { supHand, domHand })
+        {
+            if (sonarCooldown > 0 || !h.tracked || !h.open || (h == domHand && (rifleHeld || knifeInHand)) || h == grenadeHand) continue;
+            Vector3 v = ReleaseVelocity(h, 1f, 8f); float into = Vector3.Dot(v, -h.PalmNormal);
+            if (into < .9f) continue;
+            if (!Physics.Raycast(h.palm.position + h.PalmNormal * .03f, -h.PalmNormal, out var hit, .09f, 1 << OccluderLayer, QueryTriggerInteraction.Ignore)) continue;
+            StartSonar(hit.point, hit.normal); sonarCooldown = 3f; break;
+        }
+        if (Time.time - sonarStart > 2.4f) { if (sonarDots.Count > 0) { foreach (var d in sonarDots) if (d) Destroy(d); sonarDots.Clear(); } return; }
+        float radius = (Time.time - sonarStart) * 3.2f;
+        for (int i = 0; i < sonarHits.Count; i++)
+        {
+            var (p, n, d) = sonarHits[i]; var dot = sonarDots[i];
+            float age = radius - d; bool on = age > 0 && age < 1.1f; if (dot.activeSelf != on) dot.SetActive(on);
+            if (on) dot.transform.localScale = Vector3.one * (.05f + .14f * Mathf.Clamp01(age / .4f)) * (1 - Mathf.Clamp01((age - .5f) / .6f));
+        }
+    }
+
+    void StartSonar(Vector3 point, Vector3 normal)
+    {
+        foreach (var d in sonarDots) if (d) Destroy(d); sonarDots.Clear(); sonarHits.Clear();
+        if (!sonarMat) sonarMat = IconMat("target", new Color(.3f, .95f, 1f, .9f));
+        sonarStart = Time.time; sonarOrigin = point;
+        const int rays = 160;
+        for (int i = 0; i < rays; i++)
+        {
+            float k = (i + .5f) / rays, phi = Mathf.Acos(1 - 2 * k), theta = Mathf.PI * (1 + Mathf.Sqrt(5)) * i;
+            Vector3 dir = new(Mathf.Sin(phi) * Mathf.Cos(theta), Mathf.Cos(phi), Mathf.Sin(phi) * Mathf.Sin(theta));
+            if (Vector3.Dot(dir, normal) < -.2f) continue;
+            if (!Physics.Raycast(point + normal * .05f, dir, out var hit, 7f, 1 << OccluderLayer, QueryTriggerInteraction.Ignore)) continue;
+            sonarHits.Add((hit.point, hit.normal, hit.distance));
+            var q = GameObject.CreatePrimitive(PrimitiveType.Quad); q.name = "Eco de sonar"; Destroy(q.GetComponent<Collider>());
+            Vector3 up = Mathf.Abs(Vector3.Dot(hit.normal, Vector3.up)) > .94f ? Vector3.forward : Vector3.up;
+            q.transform.SetPositionAndRotation(hit.point + hit.normal * .006f, Quaternion.LookRotation(-hit.normal, up)); q.GetComponent<Renderer>().sharedMaterial = sonarMat; q.SetActive(false);
+            sonarDots.Add(q);
+        }
+        CreatePulseBurst(point + normal * .01f, new Color(.3f, .95f, 1f), normal);
+        AudioSource.PlayClipAtPoint(blockedTone, point, options.spatialVolume); Play(cueTone, options.effectsVolume * .5f);
+        // Revela durante 1,5 s los próximos objetivos que aún no han avisado.
+        foreach (var t in targets) if (t.isRange && t.rangePhase == 0 && t.telegraphRing) { t.telegraphRing.SetActive(true); StartCoroutine(HideLater(t)); }
+        Log("sonar", $"point={point} echoes={sonarHits.Count}");
+        status = "Sonar · la onda recorre tu sala y marca los próximos objetivos.";
+    }
+    System.Collections.IEnumerator HideLater(TargetData t) { yield return new WaitForSeconds(1.5f); if (t != null && t.rangePhase == 0 && t.telegraphRing) t.telegraphRing.SetActive(false); }
+
+    // ---------- 4c. Coger cascotes del suelo y lanzarlos contra los objetivos ----------
+    public sealed class RubbleBehaviour : MonoBehaviour
+    {
+        public EspectroGame owner; public Rigidbody body; public bool thrown;
+        void OnCollisionEnter(Collision c) { if (!owner || !thrown) return; var m = c.collider.GetComponentInParent<TargetMarker>(); if (m != null && m.data != null) { thrown = false; owner.OnRubbleHit(m.data, c.contactCount > 0 ? c.GetContact(0).point : transform.position, body ? body.linearVelocity : Vector3.zero); } }
+    }
+    RubbleBehaviour heldRubble; HandFrame rubbleHand;
+
+    void UpdateRubbleGrab()
+    {
+        if (heldRubble)
+        {
+            var h = rubbleHand;
+            if (!heldRubble || h == null || !h.tracked) { DropRubble(Vector3.zero); return; }
+            heldRubble.transform.position = h.GripPoint; heldRubble.transform.rotation = h.palm.rotation;
+            if (!h.fist) { Vector3 v = ReleaseVelocity(h, 1.35f, 12f); DropRubble(v); }
+            return;
+        }
+        foreach (var h in new[] { domHand, supHand })
+        {
+            bool fistWas = h == domHand ? domFistWas : supFistWas;
+            if (!h.tracked || !h.fist || fistWas || h == grenadeHand || (h == domHand && (rifleHeld || knifeInHand))) continue;
+            GameObject best = null; float bd = .12f;
+            foreach (var d in looseDebris) { if (!d || d.name != "Cascote") continue; float dist = Vector3.Distance(d.transform.position, h.GripPoint); if (dist < bd) { bd = dist; best = d; } }
+            if (!best) continue;
+            var rb = best.GetComponent<Rigidbody>(); var beh = best.GetComponent<RubbleBehaviour>(); if (!beh) beh = best.AddComponent<RubbleBehaviour>();
+            beh.owner = this; beh.body = rb; heldRubble = beh; rubbleHand = h; if (rb) rb.isKinematic = true;
+            looseDebris.Remove(best); Play(cueTone, options.effectsVolume * .3f);
+            status = "Cascote en la mano · lánzalo contra un objetivo."; Log("rubble_grab", h == domHand ? "dominant" : "support");
+            break;
+        }
+    }
+
+    void DropRubble(Vector3 velocity)
+    {
+        if (!heldRubble) { rubbleHand = null; return; }
+        var r = heldRubble; heldRubble = null; rubbleHand = null;
+        if (r.body) { r.body.isKinematic = false; r.body.linearVelocity = velocity; r.body.angularVelocity = UnityEngine.Random.insideUnitSphere * 6f; }
+        r.thrown = velocity.magnitude > 1.2f; looseDebris.Add(r.gameObject); Destroy(r.gameObject, 12f);
+        if (r.thrown) Log("rubble_throw", $"speed={velocity.magnitude:F2}");
+    }
+
+    public void OnRubbleHit(TargetData d, Vector3 point, Vector3 velocity)
+    {
+        if (d.isRange) { attempts++; if (RangeHit(d, point, velocity.normalized)) status = "¡Cascotazo! " + status; }
     }
 
     void UpdateWeapon(float dt)
@@ -1844,9 +2990,11 @@ public sealed class EspectroGame : MonoBehaviour
 
     void UpdateTargets(float dt)
     {
-        if(mode!=Mode.Round&&mode!=Mode.Precision&&mode!=Mode.TimeAttack&&mode!=Mode.Practice)return;
+        if(mode!=Mode.Round&&mode!=Mode.Precision&&mode!=Mode.TimeAttack&&mode!=Mode.Practice){if(offscreenArrow&&offscreenArrow.gameObject.activeSelf)offscreenArrow.gameObject.SetActive(false);return;}
+        if(!sim)UpdateRangeTargets(dt);
         foreach(var t in targets)
         {
+            if(t.isRange)continue;
             if(!t.root)continue;float age=Time.time-t.visibleAt;
             if(t.rotors!=null&&t.root.activeSelf)foreach(var rotor in t.rotors)if(rotor)rotor.Rotate(0,1800f*Time.deltaTime,0,Space.Self);
             if(!t.active&&!t.revealing&&!t.resolved&&age>=0&&age<t.hideAt)
@@ -2032,7 +3180,7 @@ public sealed class EspectroGame : MonoBehaviour
                 if(floorLike){var p=center+Vector3.up*.64f;if(Vector3.Distance(eye.transform.position,p)>1f&&Vector3.Distance(eye.transform.position,p)<8f)spawnPoints.Add(new SpawnPoint{family=Family.Floor,position=p});}
             }
         }
-        BuildTargetPoints(room);PlaceWeaponRack(room);
+        BuildTargetPoints(room);PlaceWeaponRack(room);RestoreDamage(room);
         roomRevision++;var visibleFamilies=spawnPoints.Where(HasUsefulExposure).Select(p=>p.family).Distinct().ToArray();scanValid=visibleFamilies.Length>=1||targetPoints.Count>0;status=scanValid?$"Sala MRUK localizada · {walls} paredes · {floors} suelos · {furniture} objetos · malla {(useGlobalMesh?"de alta fidelidad":"de anclajes")}, {spawnPoints.Count(HasUsefulExposure)} zonas expuestas.":"Sala insuficiente: MRUK no encontró una superficie visible apta.";
         Log("room_loaded",$"revision={roomRevision} walls={walls} floors={floors} furniture={furniture} planes={planes} volumes={volumes} valid={scanValid}");
     }
@@ -2062,14 +3210,14 @@ public sealed class EspectroGame : MonoBehaviour
     void StartRound(bool precision)
     {
         if(!scanValid){status="Valida una sala antes de empezar.";return;}
-        ClearTargets(); attempts=hits=misses=blocked=decoys=omitted=streak=bestStreak=spawnIndex=0;seed=precision?seed+1:seed; precisionMode=precision;lastTimeAttack=false;quickMode=false;optionsPage=false; frozenRevision=roomRevision; roundTime=precision?34:55;
+        ClearTargets(); attempts=hits=misses=blocked=decoys=omitted=streak=bestStreak=spawnIndex=0;score=combo=0;seed=precision?seed+1:seed; precisionMode=precision;lastTimeAttack=false;quickMode=false;optionsPage=false; frozenRevision=roomRevision; roundTime=precision?34:55;
         if(!BuildSequence(precision))return; ChangeMode(precision?Mode.Precision:Mode.Round); status=precision?"Reto de precisión · identifica las dianas mecánicas.":"Ronda · cinco apariciones. Mantén el puesto fijo."; Log("round_start",$"seed={seed} precision={precision} revision={roomRevision}");
     }
 
     void StartTimeAttack()
     {
         if(!scanValid){status="Valida una sala antes de empezar.";return;}
-        attempts=hits=misses=blocked=decoys=omitted=streak=bestStreak=spawnIndex=0;seed+=7919;precisionMode=false;lastTimeAttack=true;quickMode=false;optionsPage=false;frozenRevision=roomRevision;roundTime=45;
+        attempts=hits=misses=blocked=decoys=omitted=streak=bestStreak=spawnIndex=0;score=combo=0;seed+=7919;precisionMode=false;lastTimeAttack=true;quickMode=false;optionsPage=false;frozenRevision=roomRevision;roundTime=45;
         if(!BuildSequence(false,true))return;
         weaponMode=WeaponMode.Rifle;if(weapon)weapon.gameObject.SetActive(true);if(knife&&!knife.stuck)knife.gameObject.SetActive(false);
         ChangeMode(Mode.TimeAttack);status="CONTRARRELOJ · 45 s · limpia oleadas para sumar puntos.";Log("time_attack_start",$"seed={seed} duration=45 revision={roomRevision}");
@@ -2077,7 +3225,7 @@ public sealed class EspectroGame : MonoBehaviour
 
     bool BuildSequence(bool precision,bool timeAttack=false)
     {
-        if(!sim)return BuildSequenceRoom(precision,timeAttack);
+        if(!sim)return BuildRangeString(precision,timeAttack);
         ClearTargets(); var rng=new System.Random(seed);var exposed=spawnPoints.Where(HasUsefulExposure).ToArray();var available=exposed.Select(p=>p.family).Distinct().ToList();
         if(available.Count<1||exposed.Length<1){status="Cobertura insuficiente: MRUK no encontró una superficie visible apta.";scanValid=false;ChangeMode(Mode.Menu);return false;}
         var chosen=Enumerable.Range(0,5).Select(i=>available[i%available.Count]).OrderBy(_=>rng.Next()).ToArray();
@@ -2133,7 +3281,7 @@ public sealed class EspectroGame : MonoBehaviour
         var data=new TargetData{root=root,collider=c,family=family,decoy=decoy,home=position,visualRoot=visualRoot,faceRenderer=face.GetComponent<Renderer>(),style=style,armorShell=shell};
         var marker=root.AddComponent<TargetMarker>();marker.data=data;targets.Add(data);if(!sim)DecorateTarget(data);return data;
     }
-    void ClearTargets(){foreach(var t in targets)if(t.root)Destroy(t.root);targets.Clear();}
+    void ClearTargets(){foreach(var t in targets){if(t.root)Destroy(t.root);if(t.telegraphRing)Destroy(t.telegraphRing);}targets.Clear();stringStartAt=0;}
 
     void FirePulse()
     {
@@ -2144,6 +3292,13 @@ public sealed class EspectroGame : MonoBehaviour
         var marker=found&&hit.collider.gameObject.layer==TargetLayer?hit.collider.GetComponentInParent<TargetMarker>():null;
         Play(shotTone,options.effectsVolume);
         DrawPulse(ray,found?hit.point:ray.GetPoint(8f));
+        if(marker&&marker.data.isRange)
+        {
+            if(mode!=Mode.Practice)attempts++;
+            if(!RangeHit(marker.data,hit.point,ray.direction)){misses++;streak=0;}
+            if(found)SpawnFx(hit.point,new Color(1f,.9f,.6f,.9f),.08f,.02f,.1f,Vector3.zero);
+            return;
+        }
         if(marker&&marker.data.active&&marker.data.windowOpen&&marker.data.style==TargetStyle.ArmoredCore)
         {
             var armored=marker.data;
@@ -2195,7 +3350,7 @@ public sealed class EspectroGame : MonoBehaviour
         mark.transform.SetParent(surface.transform,true);impactMarks.Add(mark);while(impactMarks.Count>18){var oldest=impactMarks[0];impactMarks.RemoveAt(0);if(oldest)Destroy(oldest);}
     }
 
-    void ClearImpactMarks(){foreach(var mark in impactMarks)if(mark)Destroy(mark);impactMarks.Clear();Log("impact_marks_cleared","count=0");}
+    void ClearImpactMarks(){foreach(var mark in impactMarks)if(mark)Destroy(mark);impactMarks.Clear();ClearAllDamage();Log("impact_marks_cleared","count=0");}
 
     void StartRoomRelay()
     {
@@ -2331,6 +3486,7 @@ public sealed class EspectroGame : MonoBehaviour
 
     void ScoreKnifeTarget(TargetData d,Vector3 point)
     {
+        if(d.isRange){attempts++;if(!RangeHit(d,point,(point-eye.transform.position).normalized)){misses++;streak=0;}return;}
         if(!d.active||!d.windowOpen||d.resolved){if(mode!=Mode.Practice){attempts++;misses++;streak=0;}status="El cuchillo golpeó una placa fuera de ventana · queda clavado.";return;}
         attempts++;
         if(d.style==TargetStyle.ArmoredCore&&!d.armorOpened){d.armorOpened=true;if(d.armorShell)d.armorShell.SetActive(false);status="Blindaje abatido por el cuchillo · núcleo expuesto; cuchillo clavado.";Play(blockedTone,options.effectsVolume*.55f);Log("knife_armor_opened","core exposed");return;}
@@ -2432,7 +3588,7 @@ public sealed class EspectroGame : MonoBehaviour
         if(breachZoneLabel){breachZoneLabel.text=success?"ZONA CONFIRMADA":"FUERA DE ZONA";breachZoneLabel.color=success?new Color(.22f,1,.48f):new Color(1,.26f,.12f);}
         Play(success?detonateTone:blockedTone,options.spatialVolume);status=success?$"ZONA CONFIRMADA · pulso dentro del área · {distance:F1} m.":$"FUERA DE ZONA · {distance:F1} m del perímetro · prueba otra trayectoria.";
         Log("grenade_detonate",$"result={(success?"zone_hit":"zone_miss")} distance={distance:F2} bounces={grenade.bounces} room_revision={roomRevision}");
-        ExplosionFx(point);ScorchSurfaces(point);CraterSurfaces(point);BlastTargets(point);
+        ExplosionFx(point);ScorchSurfaces(point);CraterSurfaces(point);BlastTargets(point);PassthroughFlash(Mathf.Clamp01(1.3f-Vector3.Distance(point,eye.transform.position)/4f));
         if(grabbedGrenade==grenade)grabbedGrenade=null;grenades.Remove(grenade);Destroy(grenade.gameObject,.12f);
     }
 
@@ -2452,7 +3608,7 @@ public sealed class EspectroGame : MonoBehaviour
         looseDebris.RemoveAll(x=>!x);impactMarks.RemoveAll(x=>!x);pulseBursts.RemoveAll(x=>!x);scorchMarks.RemoveAll(x=>!x);UpdateEmbers();
     }
 
-    void FinishRound(){if(mode==Mode.Results)return;ChangeMode(Mode.Results);status="Ronda terminada.";Log("round_end",$"attempts={attempts} hits={hits} misses={misses} blocked={blocked} omitted={omitted} decoys={decoys} bestStreak={bestStreak}");}
+    void FinishRound(){if(mode==Mode.Results)return;ChangeMode(Mode.Results);status=$"Ronda terminada · {score} puntos · {hits} impactos de {attempts} disparos · sin batir {omitted}";Log("round_end",$"attempts={attempts} hits={hits} misses={misses} blocked={blocked} omitted={omitted} decoys={decoys} bestStreak={bestStreak}");}
     void PracticeAction()
     {
         string[] steps={"Agarre","Apoyo","Óptica","Pulso","Bloqueo","Acierto y fallo"};int i=Array.IndexOf(steps,practiceStep);practiceDone.Add(practiceStep);practiceStep=steps[(i+1)%steps.Length];status=$"Práctica: {practiceStep}. Pulsa Enter para practicar este paso.";Log("practice_step",practiceStep);
@@ -2468,52 +3624,6 @@ public sealed class EspectroGame : MonoBehaviour
         ChangeMode(Mode.Practice);status="Práctica: elige un paso y pruébalo. Enter confirma cada paso.";
     }
 
-    void RefreshSpatialMenu()
-    {
-        if(!SpatialUi||!eye)return;
-        if(worldPanel)Destroy(worldPanel.gameObject);menuActions.Clear();
-        bool show=mode==Mode.Menu||mode==Mode.Paused||mode==Mode.Results||mode==Mode.Practice;
-        if(!show)return;
-        worldPanel=new GameObject("Panel espacial Espectro").transform;
-        worldPanel.localScale=Vector3.one*.78f;PlaceMenuPanel();menuOutOfViewTime=0;
-        var actions=new List<(string label,string action)>();
-        if(optionsPage)
-        {
-            actions.Add((options.leftHanded?"MANO: IZQUIERDA":"MANO: DERECHA","left"));
-            actions.Add((options.seated?"MODO SENTADO: SÍ":"MODO SENTADO: NO","seated"));
-            actions.Add((options.reduceEffects?"EFECTOS REDUCIDOS: SÍ":"EFECTOS REDUCIDOS: NO","effects"));
-            actions.Add((options.accessibleZoom?"ZOOM ACCESIBLE: SÍ":"ZOOM ACCESIBLE: NO","accessible"));
-            actions.Add(("AUMENTO: "+lens+"×","zoom"));actions.Add(("VOLVER","back"));
-        }
-        else if(mode==Mode.Menu)
-        {
-            actions.Add((scanValid?"ACTUALIZAR MAPA":"RECARGAR MAPA","reload"));actions.Add(("CAPTURAR SALA","capture"));
-            actions.Add(("PRÁCTICA","practice"));actions.Add(("RONDA · 5","round"));actions.Add(("PRECISIÓN","precision"));
-            actions.Add(("CONTRARRELOJ · 45 S","time_attack"));actions.Add(("RÁPIDO · 30 S","quick"));actions.Add(("AJUSTES","options"));
-        }
-        else if(mode==Mode.Paused)
-        {
-            actions.Add(("REANUDAR","resume"));actions.Add(("GRANADA · ZONA","breach"));actions.Add(("RELEVO CON GRANADA","relay"));
-            actions.Add(("CAMBIAR ARMA","weapon"));actions.Add(("AJUSTES","options"));actions.Add(("VOLVER AL INICIO","home"));
-        }
-        else if(mode==Mode.Results)
-        {
-            actions.Add((lastTimeAttack?"OTRA CONTRARRELOJ":"REPETIR · MISMA SEMILLA","repeat"));actions.Add(("NUEVA RONDA","new"));
-            actions.Add(("CONTRARRELOJ · 45 S","time_attack"));actions.Add(("RÁPIDO · 30 S","quick"));actions.Add(("INICIO","home"));actions.Add(("AJUSTES","options"));
-        }
-        else if(mode==Mode.Practice)
-        {
-            foreach(var step in new[]{"Agarre","Apoyo","Óptica","Pulso","Bloqueo","Acierto y fallo"})actions.Add((step.ToUpperInvariant(),"practice:"+step));
-            actions.Add(("GRANADA · ZONA","breach"));actions.Add(("RELEVO","relay"));actions.Add(("AJUSTES","options"));actions.Add(("SALIR","home"));
-        }
-        var title=new GameObject("Título del panel");title.transform.SetParent(worldPanel,false);title.transform.localPosition=new Vector3(0,.37f,.02f);title.transform.localRotation=Quaternion.Euler(0,180,0);var text=NewText(title,optionsPage?"AJUSTES":mode==Mode.Menu?"ESPECTRO DE SALA":mode.ToString().ToUpperInvariant(),new Color(.22f,.9f,1),.9f,.065f);
-        for(int i=0;i<actions.Count;i++)
-        {
-            int col=i%2,row=i/2;var button=GameObject.CreatePrimitive(PrimitiveType.Cube);button.name="Control "+actions[i].action;button.layer=MenuLayer;button.transform.SetParent(worldPanel,false);button.transform.localPosition=new Vector3((col-.5f)*.49f,.23f-row*.145f,.015f);button.transform.localScale=new Vector3(.46f,.115f,.025f);button.GetComponent<Renderer>().sharedMaterial=Mat(new Color(.07f,.13f,.18f));menuActions[button.GetComponent<Collider>()]=actions[i].action;
-            var label=new GameObject("Etiqueta");label.layer=MenuLayer;label.transform.SetParent(worldPanel,false);label.transform.localPosition=button.transform.localPosition+new Vector3(0,0,.04f);label.transform.localRotation=Quaternion.Euler(0,180,0);var tm=NewText(label,actions[i].label,Color.white,.42f,.045f);
-        }
-    }
-
     void SelectSpatialMenu(Ray ray)
     {
         if(Physics.Raycast(ray,out var hit,2f,1<<MenuLayer,QueryTriggerInteraction.Ignore)&&menuActions.TryGetValue(hit.collider,out var action))
@@ -2523,15 +3633,19 @@ public sealed class EspectroGame : MonoBehaviour
 
     void InvokeMenuAction(string action)
     {
+        if(action.StartsWith("tab:")){menuTab=action.Substring(4);RefreshSpatialMenu();return;}
+        if(action.StartsWith("pick:")){selectedMode=action.Substring(5);RefreshSpatialMenu();return;}
+        if(action=="start"){InvokeMenuAction(selectedMode);return;}
+        if(action.StartsWith("equip:")){var w=action.Substring(6);if(w=="grenade")SpawnGrenade(sim);else if((w=="rifle")!=(weaponMode==WeaponMode.Rifle))ToggleWeapon();RefreshSpatialMenu();return;}
         if(action.StartsWith("practice:")){SelectPracticeStep(action.Substring("practice:".Length));RefreshSpatialMenu();return;}
-        if(action=="options"){optionsPage=true;RefreshSpatialMenu();return;}
+        if(action=="options"){menuTab="settings";RefreshSpatialMenu();return;}
         if(action=="back"){optionsPage=false;RefreshSpatialMenu();return;}
         optionsPage=false;
         switch(action)
         {
             case "reload":ReloadRoom(false);break; case "capture":ReloadRoom(true);break; case "practice":StartPractice();break;
             case "round":StartRound(false);break;case "precision":StartRound(true);break;case "time_attack":StartTimeAttack();break;case "quick":StartQuick();break;case "weapon":ToggleWeapon();RefreshSpatialMenu();break;
-            case "pause":if(mode!=Mode.Round&&mode!=Mode.Precision&&mode!=Mode.TimeAttack&&mode!=Mode.Practice)break;triggerArmed=false;ChangeMode(Mode.Paused);status="Pausa · elige una opción en el panel.";break;case "lens":SetLens(lens%3+1,"hud");break;case "grenade":SpawnGrenade(sim);break;case "rack":RelocateRackNow();break;
+            case "pause":if(mode!=Mode.Round&&mode!=Mode.Precision&&mode!=Mode.TimeAttack&&mode!=Mode.Practice)break;triggerArmed=false;ChangeMode(Mode.Paused);status="Pausa · elige una opción en el panel.";break;case "lens":SetLens(lens%3+1,"hud");break;case "spectral":spectralVision=!spectralVision;Log("spectral_vision",spectralVision.ToString());RefreshSpatialMenu();break;case "grenade":SpawnGrenade(sim);break;case "rack":RelocateRackNow();break;
             case "resume":ChangeMode(pausedFrom);break;case "home":ClearTargets();ChangeMode(Mode.Menu);status="Elige una actividad y confirma que tu sala sigue localizada.";break;
             case "repeat":if(quickMode)StartQuick();else if(lastTimeAttack)StartTimeAttack();else StartRound(precisionMode);break;case "new":seed+=7919;StartRound(false);break;
             case "breach":StartBreachChallenge();SpawnGrenade(sim);RefreshSpatialMenu();break;case "relay":StartRoomRelay();SpawnGrenade(sim);RefreshSpatialMenu();break;case "clear_marks":ClearImpactMarks();RefreshSpatialMenu();break;
@@ -2542,7 +3656,10 @@ public sealed class EspectroGame : MonoBehaviour
             case "accessible":options.accessibleZoom=!options.accessibleZoom;SaveOptions();RefreshSpatialMenu();break;
         }
     }
-    void ChangeMode(Mode next){if(mode==next)return;var old=mode;if(next==Mode.Paused)pausedFrom=mode;mode=next;Log("mode",$"{old}->{next}");RefreshSpatialMenu();}
+    float pauseStartedAt;
+    void ChangeMode(Mode next){if(mode==next)return;var old=mode;if(next==Mode.Paused){pausedFrom=mode;pauseStartedAt=Time.time;}
+        if(old==Mode.Paused&&next!=Mode.Menu&&next!=Mode.Results){float shift=Time.time-pauseStartedAt;foreach(var t in targets){t.telegraphAt+=shift;t.revealAt+=shift;t.windowEnd+=shift;t.visibleAt+=shift;}if(stringStartAt>0)stringStartAt+=shift;}
+        mode=next;Log("mode",$"{old}->{next}");RefreshSpatialMenu();}
     void Play(AudioClip clip,float volume){if(audioOut&&clip&&volume>0)audioOut.PlayOneShot(clip,volume*(options.reduceEffects?.5f:1));}
     void Log(string kind,string detail){var e=new EventRecord{time=Time.realtimeSinceStartup,eventName=kind,detail=detail,index=events.Count};events.Add(e);pendingLogs.Enqueue($"t={e.time:F3} event={kind} detail={detail}");}
 

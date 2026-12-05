@@ -173,7 +173,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: feeef8d85de8db242bdda70cc7ff5acd, type: 3}
   m_Name: OculusTouchControllerProfile Android
   m_EditorClassIdentifier: Unity.XR.OpenXR::UnityEngine.XR.OpenXR.Features.Interactions.OculusTouchControllerProfile
-  m_enabled: 0
+  m_enabled: 1
   nameUi: Oculus Touch Controller Profile
   version: 0.0.1
   featureIdInternal: com.unity.openxr.feature.input.oculustouch
@@ -509,7 +509,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 2b7365b139f7aec43b23d26b7a48b5a6, type: 3}
   m_Name: MetaQuestTouchPlusControllerProfile Android
   m_EditorClassIdentifier: Unity.XR.OpenXR::UnityEngine.XR.OpenXR.Features.Interactions.MetaQuestTouchPlusControllerProfile
-  m_enabled: 0
+  m_enabled: 1
   nameUi: Meta Quest Touch Plus Controller Profile
   version: 0.0.1
   featureIdInternal: com.unity.openxr.feature.input.metaquestplus
@@ -721,7 +721,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: c4b862ee14fb479fbfe5fffe655d3ed3, type: 3}
   m_Name: MetaQuestTouchProControllerProfile Android
   m_EditorClassIdentifier: Unity.XR.OpenXR::UnityEngine.XR.OpenXR.Features.Interactions.MetaQuestTouchProControllerProfile
-  m_enabled: 0
+  m_enabled: 1
   nameUi: Meta Quest Touch Pro Controller Profile
   version: 0.0.1
   featureIdInternal: com.unity.openxr.feature.input.metaquestpro
@@ -3506,52 +3506,52 @@ MonoBehaviour:
   m_Name: Android
   m_EditorClassIdentifier: Unity.XR.OpenXR::UnityEngine.XR.OpenXR.OpenXRSettings
   features:
-  - {fileID: -501208956914282687}
-  - {fileID: 2723442271532237344}
-  - {fileID: 7491830019992765484}
-  - {fileID: 6075227230190698730}
-  - {fileID: 7870754381822421526}
-  - {fileID: -888938457273003070}
-  - {fileID: 4272155973445713902}
-  - {fileID: 2579774434693909723}
-  - {fileID: 2083505574477683931}
-  - {fileID: -3888958407633915073}
-  - {fileID: 8644004424540245781}
-  - {fileID: -90838038171154987}
-  - {fileID: 3934738518003739232}
-  - {fileID: 8285814341809943894}
-  - {fileID: 7138495396813456261}
-  - {fileID: 4314023230911127453}
-  - {fileID: -2066462269599560096}
-  - {fileID: 4315714204009448167}
-  - {fileID: -162565393551138258}
-  - {fileID: -3668318973252735971}
-  - {fileID: -2403331677525225429}
-  - {fileID: 3255544419309417307}
-  - {fileID: 8684897302443573717}
-  - {fileID: 5729184487687754967}
-  - {fileID: -5804357827729520376}
-  - {fileID: 7467266273076913289}
-  - {fileID: 3147623029941146129}
-  - {fileID: 578383832992301222}
-  - {fileID: -107687350301150096}
-  - {fileID: -6440799740815505678}
-  - {fileID: 1786515479426222846}
-  - {fileID: 438790259910346514}
-  - {fileID: 8155877004840121523}
-  - {fileID: -34693002000749263}
-  - {fileID: 4917445168355847745}
-  - {fileID: 2674971157999593246}
-  - {fileID: 7156207372174568447}
-  - {fileID: 6986473043901419449}
-  - {fileID: 7328490624661388926}
-  - {fileID: -2768498254412424740}
-  - {fileID: 4145280208367623351}
-  - {fileID: 6396874669557611804}
-  - {fileID: 3283319047544437977}
-  - {fileID: 2954563984962717866}
-  - {fileID: 8449636015504654777}
-  - {fileID: 4219235265705405507}
+  - {fileID: -1879503717458562788}
+  - {fileID: -4030104988908188290}
+  - {fileID: -5177520185603013416}
+  - {fileID: -2581548933045557435}
+  - {fileID: 868416648778294591}
+  - {fileID: -3919366029858424391}
+  - {fileID: 453790343674725590}
+  - {fileID: 826975857389201367}
+  - {fileID: -8339154972802076564}
+  - {fileID: -7789660084861230722}
+  - {fileID: 722177572990437306}
+  - {fileID: -1697368286184060191}
+  - {fileID: 2503394421528744842}
+  - {fileID: 8066949589138933880}
+  - {fileID: 3704421416082066364}
+  - {fileID: -1668405624673245537}
+  - {fileID: -6070547630818199160}
+  - {fileID: -1488330805543520496}
+  - {fileID: -8862152873949938462}
+  - {fileID: -5874807235267713329}
+  - {fileID: -4718826721788566394}
+  - {fileID: 330259258029691007}
+  - {fileID: 7289441537723546003}
+  - {fileID: -6473578938780650630}
+  - {fileID: -6604031792289361410}
+  - {fileID: -8334721724611647676}
+  - {fileID: -3067887119037023126}
+  - {fileID: -7089682382450539890}
+  - {fileID: -1651513414216722293}
+  - {fileID: -9009411520315686420}
+  - {fileID: -635666670196292044}
+  - {fileID: -5965401081305249106}
+  - {fileID: 925232773280259489}
+  - {fileID: -3287620226494887767}
+  - {fileID: -2514277787677632802}
+  - {fileID: -9129660757246544037}
+  - {fileID: 857264890270280555}
+  - {fileID: -8369353414762285153}
+  - {fileID: 4485509034685295068}
+  - {fileID: -3561816344982139481}
+  - {fileID: -8251334977905571973}
+  - {fileID: -5417598938963004361}
+  - {fileID: 650783277653310335}
+  - {fileID: -3026461193976861798}
+  - {fileID: 3005309779770433131}
+  - {fileID: -427360718282206901}
   customLoaderName: 
   m_renderMode: 1
   m_latencyOptimization: 0

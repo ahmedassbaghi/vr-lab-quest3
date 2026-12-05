@@ -11,6 +11,8 @@ Shader "Espectro/RoomDepthOccluder"
             ZTest LEqual
             ColorMask 0
             Cull Back
+            // Los boquetes (HoleMask, Ref 7) dejan la pared sin profundidad para ver la cavidad detrás.
+            Stencil { Ref 7 Comp NotEqual }
 
             HLSLPROGRAM
             #pragma vertex Vert
