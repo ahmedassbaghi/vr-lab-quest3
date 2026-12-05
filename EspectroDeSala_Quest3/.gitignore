@@ -1,0 +1,8 @@
+# Salidas de compilación nativa (CMake/Gradle de IL2CPP) y escenas de recuperación de Unity
+.utmp/
+Assets/_Recovery/
+Assets/_Recovery.meta
+Assets/XR/Temp/
+Assets/XR/Temp.meta
+*.apk
+*.aab
